@@ -88,3 +88,50 @@ export async function deleteGame(id: string): Promise<void> {
   });
   if (!response.ok) throw new Error(await errorMessage(response, "删除失败，请稍后重试"));
 }
+
+export async function fetchGame(id: string): Promise<Game> {
+  const response = await fetch(`/api/games/${encodeURIComponent(id)}`, {
+    credentials: "same-origin",
+  });
+  return readGame(response, "无法获取游戏信息");
+}
+
+/** 一次 run 的时间线事件；字段由后端事件协议定义。 */
+export type TimelineEvent = {
+  seq: number;
+  type: string;
+  runId?: string;
+  /** run.started：本轮用户消息。 */
+  content?: string;
+  /** assistant.delta：旁白文本增量。 */
+  text?: string;
+  /** tool.started / tool.finished：工具调用标识与名称。 */
+  callId?: string;
+  name?: string;
+  args?: unknown;
+  ok?: boolean;
+  result?: string;
+  error?: string;
+  durationMs?: number;
+  /** file.changed：变更路径与摘要。 */
+  path?: string;
+  summary?: string;
+};
+
+export async function sendMessage(
+  gameId: string,
+  content: string,
+): Promise<string> {
+  const response = await fetch(`/api/games/${encodeURIComponent(gameId)}/messages`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ content }),
+    credentials: "same-origin",
+  });
+  if (!response.ok) throw new Error(await errorMessage(response, "发送失败，请稍后重试"));
+  const body = (await response.json()) as { runId?: unknown };
+  if (typeof body.runId !== "string" || body.runId.length === 0) {
+    throw new Error("后端没有返回运行标识");
+  }
+  return body.runId;
+}

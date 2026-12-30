@@ -690,6 +690,324 @@ button:disabled {
   );
 }
 
+
+/* ---------- 对话时间线 ---------- */
+
+.chat-layout {
+  min-height: 0;
+}
+
+.running-indicator {
+  flex: 0 0 auto;
+  color: #7a5a1c;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.running-indicator::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: #d9a23b;
+  vertical-align: middle;
+  animation: running-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes running-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.timeline-scroll {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.timeline {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 16px 20px;
+  list-style: none;
+}
+
+.timeline-item {
+  min-width: 0;
+}
+
+.timeline-item-user {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.user-bubble {
+  max-width: 86%;
+  padding: 10px 14px;
+  border-radius: 14px 14px 4px 14px;
+  background: var(--accent);
+  color: #fffdf8;
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.user-bubble .bubble-role {
+  color: rgba(255, 253, 248, 0.72);
+}
+
+.assistant-note {
+  max-width: 94%;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px 14px 14px 4px;
+  background: var(--paper-soft);
+  color: var(--ink-soft);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.bubble-role {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  opacity: 0.68;
+}
+
+.message-text {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.tool-card {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fffefb;
+  overflow: hidden;
+}
+
+.tool-card.is-error {
+  border-color: #e8c9c2;
+  background: #fdf5f2;
+}
+
+.tool-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  color: var(--ink-soft);
+  font-size: 12px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.tool-summary::-webkit-details-marker {
+  display: none;
+}
+
+.tool-summary::after {
+  content: "▾";
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 10px;
+  transition: transform 0.15s ease;
+}
+
+.tool-card[open] .tool-summary::after {
+  transform: rotate(180deg);
+}
+
+.tool-name {
+  font-weight: 700;
+}
+
+.tool-raw {
+  overflow: hidden;
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tool-meta {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.tool-card.is-error .tool-meta {
+  color: var(--danger);
+}
+
+.tool-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px 12px;
+  border-top: 1px solid var(--line);
+}
+
+.tool-section-label {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+
+.tool-pre {
+  max-height: 220px;
+  margin: 5px 0 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--paper-soft);
+  color: var(--ink-soft);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.file-card {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fbf8f0;
+}
+
+.file-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.file-badge,
+.final-badge,
+.error-badge {
+  flex: 0 0 auto;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.file-badge {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.file-path {
+  overflow: hidden;
+  color: var(--ink);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.file-summary {
+  margin-top: 5px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.65;
+  word-break: break-word;
+}
+
+.final-card {
+  padding: 10px 12px;
+  border: 1px solid #cddccf;
+  border-radius: 12px;
+  background: var(--accent-soft);
+}
+
+.final-badge {
+  background: var(--accent);
+  color: #fffdf8;
+}
+
+.final-text {
+  margin-top: 5px;
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.7;
+  word-break: break-word;
+}
+
+.error-card {
+  padding: 10px 12px;
+  border: 1px solid #e8c9c2;
+  border-radius: 12px;
+  background: #fbeeea;
+}
+
+.error-badge {
+  background: var(--danger);
+  color: #fffdf8;
+}
+
+.error-text {
+  margin-top: 5px;
+  color: var(--danger);
+  font-size: 13px;
+  line-height: 1.7;
+  word-break: break-word;
+}
+
+.composer-error {
+  margin-top: 8px;
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.composer-footer .primary-button {
+  padding: 8px 22px;
+}
+
+.preview-open-link {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
+.preview-canvas.is-filled {
+  border-style: solid;
+  border-color: var(--line);
+  background: #fff;
+  overflow: hidden;
+}
+
+.preview-frame {
+  display: block;
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  border: 0;
+  background: #fff;
+}
+
 /* ---------- 窄屏：预览置顶，游戏列表进顶部下拉 ---------- */
 
 @media (max-width: 1099px) {

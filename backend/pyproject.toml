@@ -5,6 +5,8 @@ description = "小游戏工坊 / Game Agent 后端"
 requires-python = ">=3.13,<3.14"
 dependencies = [
     "fastapi>=0.115,<1",
+    "langchain>=1.7.1",
+    "langchain-openai>=1.8.11",
     "uvicorn>=0.30,<1",
 ]
 

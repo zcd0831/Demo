@@ -3,11 +3,15 @@ import { useEffect, useRef, useState } from "react";
 import {
   createGame,
   deleteGame,
+  fetchGame,
   fetchGames,
   logout,
   renameGame,
+  sendMessage,
   type Game,
+  type TimelineEvent,
 } from "../api";
+import { useGameStream } from "../useGameStream";
 import { ChatPanel } from "./ChatPanel";
 import { GameListPanel } from "./GameListPanel";
 import { PreviewPanel } from "./PreviewPanel";
@@ -15,6 +19,8 @@ import { PreviewPanel } from "./PreviewPanel";
 type Props = {
   onLoggedOut: () => void;
 };
+
+const EMPTY_EVENTS: TimelineEvent[] = [];
 
 function messageOf(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
@@ -27,7 +33,19 @@ export function Workbench({ onLoggedOut }: Props) {
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [previewRevision, setPreviewRevision] = useState(0);
   const mobileGamesRef = useRef<HTMLDetailsElement>(null);
+  const settledEventsRef = useRef<Set<string>>(new Set());
+
+  const stream = useGameStream(selectedId);
+  const streamMatches = stream.gameId === selectedId;
+  const streamEvents = streamMatches ? stream.events : EMPTY_EVENTS;
+  const streamReady = streamMatches && stream.ready;
+  const streamError = streamMatches ? stream.error : null;
+  const selectedGame = games.find((game) => game.id === selectedId) ?? null;
+  const hasPreview = streamEvents.some(
+    (event) => event.type === "file.changed" && event.path === "index.html",
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -47,6 +65,28 @@ export function Workbench({ onLoggedOut }: Props) {
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    if (!selectedId || stream.gameId !== selectedId) return;
+    let terminal = false;
+    for (const event of stream.events) {
+      if (event.type !== "run.finished" && event.type !== "run.failed") continue;
+      const key = `${selectedId}:${event.seq}`;
+      if (settledEventsRef.current.has(key)) continue;
+      settledEventsRef.current.add(key);
+      terminal = true;
+      if (event.type === "run.finished") {
+        setPreviewRevision((value) => value + 1);
+      }
+    }
+    if (terminal) {
+      setGames((previous) =>
+        previous.map((game) =>
+          game.id === selectedId ? { ...game, running: false } : game,
+        ),
+      );
+    }
+  }, [stream.events, stream.gameId, selectedId]);
 
   function closeMobileGames() {
     mobileGamesRef.current?.removeAttribute("open");
@@ -84,6 +124,16 @@ export function Workbench({ onLoggedOut }: Props) {
   function handleSelect(id: string) {
     setSelectedId(id);
     closeMobileGames();
+    // 列表里的 running 可能是加载时的旧值；切到某个游戏时取一次真实状态。
+    fetchGame(id)
+      .then((updated) => {
+        setGames((previous) =>
+          previous.map((game) => (game.id === id ? updated : game)),
+        );
+      })
+      .catch(() => {
+        // 拿不到详情时保留列表里的状态，不打断当前操作。
+      });
   }
 
   async function handleRename(id: string, title: string) {
@@ -110,6 +160,36 @@ export function Workbench({ onLoggedOut }: Props) {
       const next =
         remaining[index] ?? remaining[index - 1] ?? remaining[0] ?? null;
       setSelectedId(next ? next.id : null);
+    }
+  }
+
+  async function handleSend(content: string) {
+    if (!selectedId) throw new Error("请先选择游戏。");
+    const gameId = selectedId;
+    const wasRunning = games.find((game) => game.id === gameId)?.running ?? false;
+    setGames((previous) =>
+      previous.map((game) =>
+        game.id === gameId ? { ...game, running: true } : game,
+      ),
+    );
+    setError(null);
+    try {
+      await sendMessage(gameId, content);
+    } catch (err) {
+      // 409 等失败要恢复真实状态：向后端确认一次，避免把正在运行的游戏标成空闲。
+      let stillRunning = wasRunning;
+      try {
+        const fresh = await fetchGame(gameId);
+        stillRunning = fresh.running;
+      } catch {
+        // 详情也拿不到时回退到发送前的状态。
+      }
+      setGames((previous) =>
+        previous.map((game) =>
+          game.id === gameId ? { ...game, running: stillRunning } : game,
+        ),
+      );
+      throw err;
     }
   }
 
@@ -160,10 +240,21 @@ export function Workbench({ onLoggedOut }: Props) {
           <GameListPanel {...listProps} />
         </aside>
         <section className="panel chat-panel" aria-label="对话区">
-          <ChatPanel />
+          <ChatPanel
+            game={selectedGame}
+            events={streamEvents}
+            running={selectedGame?.running ?? false}
+            streamReady={streamReady}
+            streamError={streamError}
+            onSend={handleSend}
+          />
         </section>
         <section className="panel preview-panel" aria-label="预览区">
-          <PreviewPanel />
+          <PreviewPanel
+            gameId={selectedId}
+            hasPreview={hasPreview}
+            refreshKey={previewRevision}
+          />
         </section>
       </main>
     </div>

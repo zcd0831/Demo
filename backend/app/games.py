@@ -8,6 +8,7 @@ import re
 import secrets
 import shutil
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -158,6 +159,11 @@ class GameStore:
             raise GameNotFound(game_id)
         return game
 
+    def directory(self, game_id: str) -> Path:
+        """返回已存在游戏的数据目录；未知游戏抛出 GameNotFound。"""
+        self.get(game_id)
+        return self._game_dir(game_id)
+
     @staticmethod
     def _is_valid_id(game_id: str) -> bool:
         return bool(GAME_ID_PATTERN.fullmatch(game_id))
@@ -206,21 +212,32 @@ class RenamePayload(BaseModel):
         return cleaned
 
 
-def create_games_router(store: GameStore) -> APIRouter:
+def create_games_router(
+    store: GameStore,
+    *,
+    is_running: Callable[[str], bool] | None = None,
+) -> APIRouter:
     router = APIRouter(prefix="/api/games", tags=["games"])
+    running = is_running or (lambda _game_id: False)
 
     @router.post("", status_code=201)
     def create_game() -> dict[str, Any]:
-        return _game_payload(store.create(), running=False)
+        game = store.create()
+        return _game_payload(game, running=running(game.id))
 
     @router.get("")
     def list_games() -> dict[str, Any]:
-        return {"games": [_game_payload(game, running=False) for game in store.list()]}
+        return {
+            "games": [
+                _game_payload(game, running=running(game.id))
+                for game in store.list()
+            ]
+        }
 
     @router.get("/{game_id}")
     def get_game(game_id: str) -> dict[str, Any]:
         game = _require_game(store, game_id)
-        return _game_payload(game, running=False)
+        return _game_payload(game, running=running(game.id))
 
     @router.patch("/{game_id}")
     def rename_game(game_id: str, payload: RenamePayload) -> dict[str, Any]:
@@ -228,7 +245,7 @@ def create_games_router(store: GameStore) -> APIRouter:
             game = store.rename(game_id, payload.title)
         except GameNotFound as exc:
             raise HTTPException(status_code=404, detail="游戏不存在") from exc
-        return _game_payload(game, running=False)
+        return _game_payload(game, running=running(game.id))
 
     @router.delete("/{game_id}", status_code=204)
     def delete_game(game_id: str) -> Response:
