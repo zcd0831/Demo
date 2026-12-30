@@ -133,6 +133,26 @@ button:disabled {
   color: #a6ada6;
 }
 
+.stop-button {
+  border: 1px solid #e0b9a8;
+  border-radius: 8px;
+  padding: 5px 12px;
+  background: #fff6f1;
+  color: #a34d2c;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.stop-button:hover:not(:disabled) {
+  background: #fdeae0;
+}
+
+.stop-button:disabled {
+  border-color: var(--line);
+  background: #faf7f0;
+  color: #a6ada6;
+}
+
 /* ---------- 启动加载 ---------- */
 
 .app-loading {
@@ -904,6 +924,8 @@ button:disabled {
 
 .file-badge,
 .final-badge,
+.summary-badge,
+.cancelled-badge,
 .error-badge {
   flex: 0 0 auto;
   padding: 1px 7px;
@@ -928,6 +950,26 @@ button:disabled {
 }
 
 .file-summary {
+  margin-top: 5px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.65;
+  word-break: break-word;
+}
+
+.summary-card {
+  padding: 9px 12px;
+  border: 1px dashed var(--line);
+  border-radius: 12px;
+  background: #f5f0e4;
+}
+
+.summary-badge {
+  background: #e8dfc9;
+  color: var(--muted);
+}
+
+.summary-text {
   margin-top: 5px;
   color: var(--muted);
   font-size: 12px;
@@ -970,6 +1012,26 @@ button:disabled {
 .error-text {
   margin-top: 5px;
   color: var(--danger);
+  font-size: 13px;
+  line-height: 1.7;
+  word-break: break-word;
+}
+
+.cancelled-card {
+  padding: 10px 12px;
+  border: 1px solid #ded4bf;
+  border-radius: 12px;
+  background: #fbf6e8;
+}
+
+.cancelled-badge {
+  background: #8a6d2f;
+  color: #fffdf8;
+}
+
+.cancelled-text {
+  margin-top: 5px;
+  color: #6f5a2c;
   font-size: 13px;
   line-height: 1.7;
   word-break: break-word;

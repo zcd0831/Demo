@@ -10,13 +10,15 @@ from .config import Settings
 from .events import EventLog
 from .games import GameStore, create_games_router
 from .preview import create_preview_router
-from .runs import RunManager, create_runs_router
+from .runs import DEFAULT_RUN_TIMEOUT_SECONDS, RunManager, ToolsFactory, create_runs_router
 
 
 def create_app(
     settings: Settings | None = None,
     *,
     model_factory: MessageFactory | None = None,
+    tools_factory: ToolsFactory | None = None,
+    run_timeout_seconds: float = DEFAULT_RUN_TIMEOUT_SECONDS,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
     settings.data_dir.mkdir(parents=True, exist_ok=True)
@@ -29,7 +31,13 @@ def create_app(
 
     store = GameStore(settings.data_dir)
     events = EventLog(settings.data_dir / "games")
-    runs = RunManager(store, events, factory)
+    runs = RunManager(
+        store,
+        events,
+        factory,
+        run_timeout_seconds=run_timeout_seconds,
+        tools_factory=tools_factory,
+    )
     app.state.games = store
     app.state.events = events
     app.state.runs = runs
