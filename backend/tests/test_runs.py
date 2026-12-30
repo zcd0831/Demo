@@ -120,7 +120,13 @@ def test_fake_mode_generates_playable_game_without_api_key(
         events = read_events(tmp_path, game_id)
         assert events[0]["runId"] == run_id
         started_names = [event["name"] for event in events if event["type"] == "tool.started"]
-        assert started_names == ["list_files", "write_file", "read_file", "finish"]
+        assert started_names == [
+            "list_files",
+            "write_file",
+            "read_file",
+            "validate",
+            "finish",
+        ]
 
 
 def test_events_are_ordered_with_increasing_seq_and_appended_to_disk(

@@ -113,15 +113,6 @@ def _content_text(content: Any) -> str:
     return ""
 
 
-def _last_assistant_text(messages: list) -> str:
-    for message in reversed(messages):
-        if isinstance(message, AIMessage):
-            text = _content_text(message.content).strip()
-            if text:
-                return text
-    return ""
-
-
 def _sanitize_messages(messages: list) -> list:
     """丢弃最后一条缺少配对 ToolMessage 的 AIMessage，避免下一轮请求被 400 拒绝。
 
@@ -422,12 +413,16 @@ class RunManager:
         final_messages = _sanitize_messages(state["messages"])
         _write_messages(game_dir, final_messages)
 
+        if outcome == "finished" and not tool_state["finish_summary"]:
+            # 只有通过 validate 的 finish 才记录 summary；自然结束不产生 run.finished。
+            outcome = "failed"
+            error = "本轮没有通过静态校验的 finish，请重试并重新调用 finish。"
+
         if outcome == "finished":
-            summary = tool_state["finish_summary"] or _last_assistant_text(final_messages)
             event = {
                 "type": "run.finished",
                 "runId": run_id,
-                "summary": summary or "本轮已完成。",
+                "summary": tool_state["finish_summary"],
             }
         elif outcome == "cancelled":
             event = {"type": "run.cancelled", "runId": run_id}
