@@ -13,9 +13,10 @@ from collections.abc import Callable
 from pathlib import Path
 
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.tools import tool
+from pydantic import Field
 
 from .config import ConfigError, Settings
 
@@ -51,11 +52,32 @@ SYSTEM_PROMPT = """你是「小游戏工坊」的网页小游戏制作助手，�
 7. 一轮结束时调用 finish(summary)，summary 用一两句中文说明这一轮做了什么。"""
 
 
+# 摘要中间件用默认摘要提示词单独调用一次模型；假模型据此识别摘要请求，
+# 避免消耗主脚本的响应序列。
+SUMMARY_PROMPT_MARKER = "Context Extraction Assistant"
+DEFAULT_SUMMARY_TEXT = "之前的对话摘要：保留了用户的核心需求与已经完成的修改。"
+
+
+def is_summarization_request(messages) -> bool:
+    """判断一次模型调用是不是摘要中间件发出的单条摘要提示词请求。"""
+    if len(messages) != 1:
+        return False
+    message = messages[0]
+    return (
+        isinstance(message, HumanMessage)
+        and isinstance(message.content, str)
+        and SUMMARY_PROMPT_MARKER in message.content
+    )
+
+
 class ScriptedChatModel(BaseChatModel):
     """按固定顺序返回 AIMessage 的假模型；支持工具调用，不访问网络。"""
 
     responses: list[AIMessage]
+    # 摘要中间件复用同一个模型时，用这几条响应生成摘要，不消耗主脚本。
+    summary_responses: list[AIMessage] = Field(default_factory=list)
     idx: int = 0
+    summary_idx: int = 0
 
     @property
     def _llm_type(self) -> str:
@@ -72,6 +94,15 @@ class ScriptedChatModel(BaseChatModel):
         run_manager=None,
         **kwargs,
     ) -> ChatResult:
+        if is_summarization_request(messages):
+            if self.summary_responses:
+                message = self.summary_responses[
+                    min(self.summary_idx, len(self.summary_responses) - 1)
+                ]
+                self.summary_idx += 1
+            else:
+                message = AIMessage(content=DEFAULT_SUMMARY_TEXT)
+            return ChatResult(generations=[ChatGeneration(message=message)])
         message = self.responses[min(self.idx, len(self.responses) - 1)]
         self.idx += 1
         return ChatResult(generations=[ChatGeneration(message=message)])
