@@ -29,6 +29,8 @@ const TOOL_LABELS: Record<string, string> = {
   list_files: "查看文件列表",
   read_file: "读取文件",
   write_file: "写入文件",
+  edit_file: "编辑文件",
+  delete_file: "删除文件",
   finish: "结束本轮",
 };
 

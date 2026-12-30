@@ -26,7 +26,13 @@ from langchain_core.messages import (
 )
 from pydantic import BaseModel, field_validator
 
-from .agent import SYSTEM_PROMPT, MessageFactory, build_tools
+from .agent import (
+    FILE_CHANGE_TOOLS,
+    SYSTEM_PROMPT,
+    TOOL_ERROR_PREFIX,
+    MessageFactory,
+    build_tools,
+)
 from .events import EventLog
 from .games import GameNotFound, GameStore
 
@@ -266,22 +272,21 @@ class RunManager:
                                     payload["error"] = result_text
                                 self._events.append(game_id, payload)
 
-                                if name == "write_file" and ok:
+                                if (
+                                    name in FILE_CHANGE_TOOLS
+                                    and ok
+                                    and not result_text.startswith(TOOL_ERROR_PREFIX)
+                                ):
                                     path = args.get("path")
                                     if isinstance(path, str) and path:
-                                        content = args.get("content")
-                                        size = (
-                                            len(content.encode("utf-8"))
-                                            if isinstance(content, str)
-                                            else 0
-                                        )
                                         self._events.append(
                                             game_id,
                                             {
                                                 "type": "file.changed",
                                                 "runId": run_id,
                                                 "path": path,
-                                                "summary": f"已写入 {path}（{size} 字节）",
+                                                "summary": result_text
+                                                or f"已更新 {path}",
                                             },
                                         )
                                 if name == "finish" and ok and tool_state["finish_summary"]:
