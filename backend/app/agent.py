@@ -8,12 +8,13 @@
 
 from __future__ import annotations
 
-import os
 import secrets
 from collections.abc import Callable
 from pathlib import Path
 
 import openai
+from langchain.agents.middleware import ToolErrorMiddleware, ToolRetryMiddleware
+from langchain.agents.middleware.types import ToolCallRequest
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
@@ -22,6 +23,7 @@ from langchain_openai import ChatOpenAI
 from pydantic import Field
 
 from .config import ConfigError, Settings
+from .storage import atomic_write
 from .validation import validate_game
 
 MessageFactory = Callable[[], BaseChatModel]
@@ -189,22 +191,7 @@ def build_model_factory(settings: Settings) -> MessageFactory:
     if settings.llm_mode == "fake":
         return build_fake_model
     if settings.llm_mode == "openai":
-        missing = [
-            name
-            for name, value in (
-                ("OPENAI_BASE_URL", settings.openai_base_url),
-                ("OPENAI_API_KEY", settings.openai_api_key),
-                ("OPENAI_MODEL", settings.openai_model),
-            )
-            if not value.strip()
-        ]
-        if missing:
-            names = "、".join(missing)
-            raise ConfigError(
-                f"LLM_MODE=openai 缺少必需的环境变量：{names}。"
-                "请参考 .env.example 配置后重试。"
-            )
-
+        # 必填项校验统一在 Settings.__post_init__ 完成，这里只负责构造模型。
         def build_openai_model() -> ChatOpenAI:
             return ChatOpenAI(
                 base_url=settings.openai_base_url,
@@ -216,6 +203,36 @@ def build_model_factory(settings: Settings) -> MessageFactory:
 
         return build_openai_model
     raise ConfigError(f"不支持的 LLM_MODE：{settings.llm_mode!r}。")
+
+
+# 工具实现只返回业务错误字符串，不会抛异常；只有真正的瞬时 I/O 异常值得重试，
+# 确定性错误（路径越界、内容超限等）既不会抛异常也不会被重复执行。
+TRANSIENT_TOOL_ERRORS = (TimeoutError, ConnectionError)
+
+
+def is_transient_tool_error(exc: Exception) -> bool:
+    return isinstance(exc, TRANSIENT_TOOL_ERRORS)
+
+
+def _tool_error_content(exc: Exception, request: ToolCallRequest) -> str:
+    name = (request.tool_call or {}).get("name") or "工具"
+    return f"{TOOL_ERROR_PREFIX}{name} 执行失败：{_short_error_text(exc)}"
+
+
+def build_tool_middleware() -> list:
+    """内置工具错误/重试中间件：瞬时异常有限重试，最终都以可读结果回给模型。"""
+    return [
+        # 外层：重试耗尽后由它把异常转成 status=error 的 ToolMessage。
+        ToolErrorMiddleware(on_error=_tool_error_content),
+        # 内层：只重试瞬时异常，确定性的 ValueError 等直接传给外层；
+        # on_failure="error" 让耗尽后的异常交给外层 ToolErrorMiddleware。
+        ToolRetryMiddleware(
+            max_retries=1,
+            retry_on=is_transient_tool_error,
+            on_failure="error",
+            initial_delay=0.2,
+        ),
+    ]
 
 
 # 模型服务返回的错误转成可读中文；不把可能含密钥的原始鉴权文案透传给用户。
@@ -249,23 +266,33 @@ def _short_error_text(exc: BaseException, limit: int = 200) -> str:
     return text if len(text) <= limit else f"{text[:limit]}…"
 
 
+def normalize_game_path(game_dir: Path, raw_path: str) -> str:
+    """把模型给出的路径归一成游戏目录内的 POSIX 相对路径。
+
+    工具与事件（``file.changed``）共用这一份归一化，``./index.html``、
+    ``css/../index.html`` 都会变成真实的相对路径 ``index.html``。
+    """
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        raise ValueError("路径不能为空。")
+    if "\x00" in raw_path:
+        raise ValueError("路径不能包含空字符。")
+    candidate = Path(raw_path)
+    if candidate.is_absolute():
+        raise ValueError(f"路径必须是游戏目录内的相对路径：{raw_path}")
+    resolved = (game_dir / candidate).resolve()
+    if resolved != game_dir and not resolved.is_relative_to(game_dir):
+        raise ValueError(f"路径越出游戏目录：{raw_path}")
+    return resolved.relative_to(game_dir).as_posix()
+
+
 def build_tools(game_dir: Path) -> tuple[list, dict[str, str | None]]:
     """构造绑定到某个游戏目录的工具，并返回供 run 收集 finish 小结的状态。"""
     game_dir = game_dir.resolve()
     state: dict[str, str | None] = {"finish_summary": None}
 
     def resolve_path(raw_path: str) -> tuple[Path, str]:
-        if not isinstance(raw_path, str) or not raw_path.strip():
-            raise ValueError("路径不能为空。")
-        if "\x00" in raw_path:
-            raise ValueError("路径不能包含空字符。")
-        candidate = Path(raw_path)
-        if candidate.is_absolute():
-            raise ValueError(f"路径必须是游戏目录内的相对路径：{raw_path}")
-        resolved = (game_dir / candidate).resolve()
-        if resolved != game_dir and not resolved.is_relative_to(game_dir):
-            raise ValueError(f"路径越出游戏目录：{raw_path}")
-        relative = resolved.relative_to(game_dir).as_posix()
+        relative = normalize_game_path(game_dir, raw_path)
+        resolved = (game_dir / relative).resolve()
         if has_internal_segment(relative):
             raise ValueError(f"不能读写内部文件：{relative}")
         if resolved.suffix.lower() not in ALLOWED_EXTENSIONS:
@@ -299,15 +326,6 @@ def build_tools(game_dir: Path) -> tuple[list, dict[str, str | None]]:
             except OSError:
                 continue
         return total
-
-    def atomic_write(target: Path, data: bytes) -> None:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        temp_path = target.with_name(f".{target.name}.{secrets.token_hex(4)}.tmp")
-        try:
-            temp_path.write_bytes(data)
-            os.replace(temp_path, target)
-        finally:
-            temp_path.unlink(missing_ok=True)
 
     @tool
     def list_files() -> str:

@@ -27,6 +27,10 @@ from app.config import Settings
 from app.main import create_app
 
 DEFAULT_MESSAGE = "做一个接星星的小游戏"
+MINIMAL_HTML = (
+    "<!doctype html><html><head><title>工具中间件</title></head>"
+    "<body><canvas></canvas></body></html>"
+)
 
 
 def login(client: TestClient, password: str) -> None:
@@ -769,3 +773,240 @@ def test_model_failure_preserves_completed_steps_written_game_and_preview(
             isinstance(message, ToolMessage) and message.tool_call_id == "call_write"
             for message in next_run_input
         )
+
+
+def test_deterministic_tool_exception_is_returned_to_model_without_retry(
+    make_client, password: str, tmp_path: Path
+) -> None:
+    calls: list[int] = []
+    models: list[Any] = []
+
+    def tools_factory(game_dir: Path):
+        tools, state = build_tools(game_dir)
+
+        @tool
+        def exploding_tool() -> str:
+            """确定性失败：不依赖外部状态，重试也不会成功。"""
+            calls.append(1)
+            raise ValueError("参数不合法，不要重试")
+
+        return [*tools, exploding_tool], state
+
+    def factory() -> Any:
+        model = RecordingModel(
+            responses=[
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "exploding_tool",
+                            "args": {},
+                            "id": "call_boom",
+                            "type": "tool_call",
+                        }
+                    ],
+                ),
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "write_file",
+                            "args": {"path": "index.html", "content": MINIMAL_HTML},
+                            "id": "call_write",
+                            "type": "tool_call",
+                        }
+                    ],
+                ),
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "finish",
+                            "args": {"summary": "已接住工具错误并完成"},
+                            "id": "call_finish",
+                            "type": "tool_call",
+                        }
+                    ],
+                ),
+            ]
+        )
+        models.append(model)
+        return model
+
+    with make_client(model_factory=factory, tools_factory=tools_factory) as client:
+        login(client, password)
+        game_id = create_game(client)
+        send_message(client, game_id, "测试工具异常")
+        wait_until_idle(client, game_id)
+
+        events = read_events(tmp_path, game_id)
+        # 工具异常转成模型可读的错误结果，run 继续并最终正常完成。
+        assert events[-1]["type"] == "run.finished"
+        failed = [
+            event
+            for event in events
+            if event["type"] == "tool.finished" and event["name"] == "exploding_tool"
+        ]
+        assert len(failed) == 1
+        assert failed[0]["ok"] is False
+        assert "参数不合法" in failed[0]["error"]
+
+        # 确定性异常只执行一次，ToolRetryMiddleware 不会重试。
+        assert len(calls) == 1
+        tool_messages = [
+            message
+            for message in models[0].seen[1]
+            if isinstance(message, ToolMessage)
+            and message.tool_call_id == "call_boom"
+        ]
+        assert len(tool_messages) == 1
+        assert tool_messages[0].status == "error"
+        assert "参数不合法" in tool_messages[0].content
+
+        # 完成后的游戏仍可通过预览访问。
+        preview = client.get(f"/preview/{game_id}/index.html")
+        assert preview.status_code == 200
+        assert "工具中间件" in preview.text
+
+
+def test_transient_tool_exception_retries_once_then_returns_readable_error(
+    make_client, password: str, tmp_path: Path
+) -> None:
+    calls: list[int] = []
+    models: list[Any] = []
+
+    def tools_factory(game_dir: Path):
+        tools, state = build_tools(game_dir)
+
+        @tool
+        def always_timeout_tool() -> str:
+            """每次调用都抛瞬时超时。"""
+            calls.append(1)
+            raise TimeoutError("临时超时")
+
+        return [*tools, always_timeout_tool], state
+
+    def factory() -> Any:
+        model = RecordingModel(
+            responses=[
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "always_timeout_tool",
+                            "args": {},
+                            "id": "call_timeout",
+                            "type": "tool_call",
+                        }
+                    ],
+                ),
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "write_file",
+                            "args": {"path": "index.html", "content": MINIMAL_HTML},
+                            "id": "call_write",
+                            "type": "tool_call",
+                        }
+                    ],
+                ),
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "finish",
+                            "args": {"summary": "瞬时异常已有限重试并回报"},
+                            "id": "call_finish",
+                            "type": "tool_call",
+                        }
+                    ],
+                ),
+            ]
+        )
+        models.append(model)
+        return model
+
+    with make_client(model_factory=factory, tools_factory=tools_factory) as client:
+        login(client, password)
+        game_id = create_game(client)
+        send_message(client, game_id, "测试瞬时工具异常")
+        wait_until_idle(client, game_id)
+
+        events = read_events(tmp_path, game_id)
+        assert events[-1]["type"] == "run.finished"
+        failed = [
+            event
+            for event in events
+            if event["type"] == "tool.finished"
+            and event["name"] == "always_timeout_tool"
+        ]
+        assert len(failed) == 1
+        assert failed[0]["ok"] is False
+        assert "临时超时" in failed[0]["error"]
+
+        # 初始执行 + 一次重试，之后不再无限重试。
+        assert len(calls) == 2
+        tool_messages = [
+            message
+            for message in models[0].seen[1]
+            if isinstance(message, ToolMessage)
+            and message.tool_call_id == "call_timeout"
+        ]
+        assert len(tool_messages) == 1
+        assert tool_messages[0].status == "error"
+        assert "临时超时" in tool_messages[0].content
+
+
+@pytest.mark.parametrize(
+    "raw_path", ["index.html", "./index.html", "sub/../index.html"]
+)
+def test_file_changed_event_uses_normalized_relative_path(
+    make_client, password: str, tmp_path: Path, raw_path: str
+) -> None:
+    models: list[Any] = []
+
+    def factory() -> Any:
+        model = RecordingModel(
+            responses=[
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "write_file",
+                            "args": {"path": raw_path, "content": MINIMAL_HTML},
+                            "id": "call_write",
+                            "type": "tool_call",
+                        }
+                    ],
+                ),
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "finish",
+                            "args": {"summary": "已归一化路径"},
+                            "id": "call_finish",
+                            "type": "tool_call",
+                        }
+                    ],
+                ),
+            ]
+        )
+        models.append(model)
+        return model
+
+    with make_client(model_factory=factory) as client:
+        login(client, password)
+        game_id = create_game(client)
+        send_message(client, game_id, f"写一个 {raw_path}")
+        wait_until_idle(client, game_id)
+
+        events = read_events(tmp_path, game_id)
+        assert events[-1]["type"] == "run.finished"
+        changed = [event for event in events if event["type"] == "file.changed"]
+        assert [event["path"] for event in changed] == ["index.html"]
+        # 前端按精确的 index.html 路径判断是否有预览；归一化后预览可见。
+        preview = client.get(f"/preview/{game_id}/index.html")
+        assert preview.status_code == 200
+        assert "工具中间件" in preview.text

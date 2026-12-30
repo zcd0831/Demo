@@ -171,7 +171,12 @@ def test_long_conversation_is_summarized_and_next_round_continues(
 
     with TestClient(
         create_app(
-            Settings(data_dir=tmp_path / "data", app_password=TEST_PASSWORD),
+            # 模型由测试工厂注入，这里显式用 fake 模式跳过 OpenAI 必填配置。
+            Settings(
+                data_dir=tmp_path / "data",
+                app_password=TEST_PASSWORD,
+                llm_mode="fake",
+            ),
             model_factory=factory,
         )
     ) as client:

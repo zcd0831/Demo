@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import secrets
 import shutil
@@ -16,6 +15,8 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, field_validator
+
+from .storage import atomic_write
 
 DEFAULT_GAME_TITLE = "未命名游戏"
 MAX_TITLE_LENGTH = 80
@@ -186,14 +187,8 @@ class GameStore:
         return self._games_dir / game_id
 
     def _write_meta(self, game: Game) -> None:
-        directory = self._game_dir(game.id)
-        tmp_path = directory / f".{_META_FILENAME}.{secrets.token_hex(4)}.tmp"
         content = json.dumps(game.to_meta(), ensure_ascii=False, indent=2) + "\n"
-        try:
-            tmp_path.write_text(content, encoding="utf-8")
-            os.replace(tmp_path, directory / _META_FILENAME)
-        finally:
-            tmp_path.unlink(missing_ok=True)
+        atomic_write(self._game_dir(game.id) / _META_FILENAME, content)
 
 
 class RenamePayload(BaseModel):

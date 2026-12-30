@@ -12,6 +12,8 @@ import {
   type Game,
   type TimelineEvent,
 } from "../api";
+import { messageOf } from "../errors";
+import { isTerminalRunEventType } from "../events";
 import { useGameStream } from "../useGameStream";
 import { ChatPanel } from "./ChatPanel";
 import { GameListPanel } from "./GameListPanel";
@@ -45,10 +47,6 @@ function storeSelection(gameId: string | null): void {
   } catch {
     // 隐私模式或禁用存储时忽略：只是少一次恢复，不影响当前操作。
   }
-}
-
-function messageOf(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message ? error.message : fallback;
 }
 
 export function Workbench({ onLoggedOut }: Props) {
@@ -132,13 +130,7 @@ export function Workbench({ onLoggedOut }: Props) {
     if (!selectedId || stream.gameId !== selectedId) return;
     const latest = stream.events[stream.events.length - 1];
     if (!latest) return;
-    if (
-      latest.type !== "run.finished" &&
-      latest.type !== "run.failed" &&
-      latest.type !== "run.cancelled"
-    ) {
-      return;
-    }
+    if (!isTerminalRunEventType(latest.type)) return;
     const key = `${selectedId}:${latest.seq}`;
     if (settledEventsRef.current.has(key)) return;
     settledEventsRef.current.add(key);

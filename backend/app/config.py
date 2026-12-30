@@ -17,8 +17,6 @@ DEFAULT_SESSION_TTL_SECONDS = 7 * 24 * 60 * 60
 
 # 显式设置、缺失即启动失败的环境变量。
 REQUIRED_ENV_VARS = ("GAME_AGENT_DATA_DIR", "APP_PASSWORD")
-# LLM_MODE=openai 时必须显式设置；fake 模式不要求任何 OpenAI 配置。
-OPENAI_REQUIRED_ENV_VARS = ("OPENAI_BASE_URL", "OPENAI_API_KEY", "OPENAI_MODEL")
 
 # 默认真实模型；fake 模式用于演示与测试，不需要 API key。
 DEFAULT_LLM_MODE = "openai"
@@ -46,25 +44,24 @@ class Settings:
     openai_temperature: float = DEFAULT_OPENAI_TEMPERATURE
     openai_max_tokens: int = DEFAULT_OPENAI_MAX_TOKENS
 
+    def __post_init__(self) -> None:
+        # Settings 是应用启动的唯一配置入口：无论来自环境变量还是直接构造，
+        # 都在这里做同一份必填校验与数据目录位置校验。
+        _validate_openai_config(self)
+        _reject_data_dir_in_repo(self.data_dir)
+
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "Settings":
         values = os.environ if env is None else env
 
         mode = _read_llm_mode(values)
-        required = list(REQUIRED_ENV_VARS)
-        if mode == "openai":
-            required.extend(OPENAI_REQUIRED_ENV_VARS)
-
-        missing = [name for name in required if not (values.get(name) or "").strip()]
+        missing = [
+            name for name in REQUIRED_ENV_VARS if not (values.get(name) or "").strip()
+        ]
         if missing:
             names = "、".join(missing)
-            hint = (
-                "（当前 LLM_MODE=openai；如只想使用脚本化假模型可设置 LLM_MODE=fake）"
-                if mode == "openai"
-                else ""
-            )
             raise ConfigError(
-                f"缺少必需的环境变量：{names}{hint}。请参考 .env.example 配置后重试。"
+                f"缺少必需的环境变量：{names}。请参考 .env.example 配置后重试。"
             )
 
         return cls(
@@ -78,6 +75,50 @@ class Settings:
             openai_model=(values.get("OPENAI_MODEL") or "").strip(),
             openai_temperature=_read_temperature(values),
             openai_max_tokens=_read_max_tokens(values),
+        )
+
+
+def _validate_openai_config(settings: Settings) -> None:
+    """LLM_MODE=openai 时要求 base URL、key、model 三项都显式提供。"""
+    if settings.llm_mode != "openai":
+        return
+    missing = [
+        name
+        for name, value in (
+            ("OPENAI_BASE_URL", settings.openai_base_url),
+            ("OPENAI_API_KEY", settings.openai_api_key),
+            ("OPENAI_MODEL", settings.openai_model),
+        )
+        if not value.strip()
+    ]
+    if missing:
+        names = "、".join(missing)
+        raise ConfigError(
+            f"缺少必需的环境变量：{names}"
+            "（当前 LLM_MODE=openai；如只想使用脚本化假模型可设置 LLM_MODE=fake）。"
+            "请参考 .env.example 配置后重试。"
+        )
+
+
+def repository_root() -> Path | None:
+    """返回源码所在的仓库根目录；作为已安装包运行、无法识别时返回 None。"""
+    root = Path(__file__).resolve().parents[2]
+    if (root / ".git").exists() and (root / "backend").is_dir():
+        return root
+    return None
+
+
+def _reject_data_dir_in_repo(data_dir: Path) -> None:
+    """数据目录必须位于仓库之外，避免游戏内容、消息与事件被提交进版本库。"""
+    repo = repository_root()
+    if repo is None:
+        return
+    resolved = data_dir.expanduser().resolve()
+    if resolved == repo or resolved.is_relative_to(repo):
+        raise ConfigError(
+            "GAME_AGENT_DATA_DIR 不能位于仓库目录内"
+            f"（当前为 {resolved}，仓库根目录为 {repo}）；"
+            "请改用仓库之外、后端进程可写的目录，例如 /var/lib/game-agent。"
         )
 
 

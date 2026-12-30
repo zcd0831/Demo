@@ -35,11 +35,14 @@ from .agent import (
     SYSTEM_PROMPT,
     TOOL_ERROR_PREFIX,
     MessageFactory,
+    build_tool_middleware,
     build_tools,
     describe_model_error,
+    normalize_game_path,
 )
 from .events import EventLog
 from .games import GameNotFound, GameStore
+from .storage import atomic_write
 
 logger = logging.getLogger(__name__)
 
@@ -89,12 +92,7 @@ def load_messages(game_dir: Path) -> list:
 def _write_messages(game_dir: Path, messages: list) -> None:
     data = messages_to_dict(messages)
     content = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
-    temp_path = game_dir / f".{MESSAGES_FILENAME}.{secrets.token_hex(4)}.tmp"
-    try:
-        temp_path.write_text(content, encoding="utf-8")
-        temp_path.replace(game_dir / MESSAGES_FILENAME)
-    finally:
-        temp_path.unlink(missing_ok=True)
+    atomic_write(game_dir / MESSAGES_FILENAME, content)
 
 
 # 不同 provider 把“思考内容”放在不同的 best-effort 字段里；只读不写。
@@ -415,8 +413,10 @@ class RunManager:
             model=model,
             tools=tools,
             system_prompt=SYSTEM_PROMPT,
-            # 长对话自动把旧消息压缩成摘要，保留最近 20 条；摘要复用同一个模型实例。
+            # 内置工具错误/重试中间件 + 长对话自动把旧消息压缩成摘要（保留最近 20 条；
+            # 摘要复用同一个模型实例）+ 工具调用次数上限。
             middleware=[
+                *build_tool_middleware(),
                 SummarizationMiddleware(
                     model=model,
                     trigger=("tokens", 20000),
@@ -517,6 +517,12 @@ class RunManager:
         finish_requested = False
         outcome = "finished"
 
+        def can_stop_now() -> bool:
+            """没有进行中的模型/工具步骤时，取消立即生效。"""
+            return not (
+                in_tool_step or awaiting_step_values or stopping_after_tool_step
+            )
+
         stream = agent.astream(
             {"messages": messages},
             stream_mode=["messages", "updates", "values"],
@@ -526,14 +532,7 @@ class RunManager:
         pending: asyncio.Task | None = None
         try:
             while True:
-                if (
-                    pending is None
-                    and cancel_waiter.is_set()
-                    and not in_tool_step
-                    and not awaiting_step_values
-                    and not stopping_after_tool_step
-                ):
-                    # 没有正在进行的模型/工具步骤，取消立即生效。
+                if pending is None and cancel_waiter.is_set() and can_stop_now():
                     outcome = "cancelled"
                     break
                 if pending is None:
@@ -554,9 +553,7 @@ class RunManager:
                 if (
                     cancel_triggered
                     and pending not in done
-                    and not in_tool_step
-                    and not awaiting_step_values
-                    and not stopping_after_tool_step
+                    and can_stop_now()
                 ):
                     # 正在模型流式输出：立即取消本次模型调用，未完成的助手消息丢弃。
                     pending.cancel()
@@ -682,14 +679,22 @@ class RunManager:
                                 ):
                                     path = args.get("path")
                                     if isinstance(path, str) and path:
+                                        # 与工具共用同一份路径归一化：模型写
+                                        # ./index.html 时事件必须是真实相对路径 index.html。
+                                        try:
+                                            event_path = normalize_game_path(
+                                                game_dir, path
+                                            )
+                                        except ValueError:
+                                            event_path = path
                                         self._events.append(
                                             game_id,
                                             {
                                                 "type": "file.changed",
                                                 "runId": run_id,
-                                                "path": path,
+                                                "path": event_path,
                                                 "summary": result_text
-                                                or f"已更新 {path}",
+                                                or f"已更新 {event_path}",
                                             },
                                         )
                                 if name == "finish" and ok and tool_state["finish_summary"]:
