@@ -16,10 +16,12 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from langchain.agents import create_agent
+from langchain.agents.middleware import SummarizationMiddleware
 from langchain_core.messages import (
     AIMessage,
     AIMessageChunk,
     HumanMessage,
+    RemoveMessage,
     ToolMessage,
     messages_from_dict,
     messages_to_dict,
@@ -170,6 +172,38 @@ class RunManager:
                 if active is not None and active.run_id == run_id:
                     self._active.pop(game_id, None)
 
+    def _emit_summarized(
+        self,
+        game_id: str,
+        run_id: str,
+        update_messages: list,
+        previous_count: int,
+    ) -> None:
+        """摘要中间件更新状态时发出 context.summarized 事件。"""
+        summary_message = next(
+            (
+                message
+                for message in update_messages
+                if isinstance(message, HumanMessage)
+                and message.additional_kwargs.get("lc_source") == "summarization"
+            ),
+            None,
+        )
+        if summary_message is None:
+            return
+        preserved_count = sum(
+            1 for message in update_messages if not isinstance(message, RemoveMessage)
+        ) - 1  # 保留的消息里去掉摘要消息自身
+        self._events.append(
+            game_id,
+            {
+                "type": "context.summarized",
+                "runId": run_id,
+                "compressedMessages": max(0, previous_count - preserved_count),
+                "summaryLength": len(_content_text(summary_message.content)),
+            },
+        )
+
     async def _execute_run(
         self,
         game_id: str,
@@ -178,10 +212,19 @@ class RunManager:
         messages: list,
     ) -> None:
         tools, tool_state = build_tools(game_dir)
+        model = self._model_factory()
         agent = create_agent(
-            model=self._model_factory(),
+            model=model,
             tools=tools,
             system_prompt=SYSTEM_PROMPT,
+            # 长对话自动把旧消息压缩成摘要，保留最近 20 条；摘要复用同一个模型实例。
+            middleware=[
+                SummarizationMiddleware(
+                    model=model,
+                    trigger=("tokens", 20000),
+                    keep=("messages", 20),
+                )
+            ],
         )
 
         latest_messages = messages
@@ -218,6 +261,13 @@ class RunManager:
                     for node, update in data.items():
                         if not isinstance(update, dict):
                             continue
+                        if node == "SummarizationMiddleware.before_model":
+                            self._emit_summarized(
+                                game_id,
+                                run_id,
+                                update.get("messages", []),
+                                len(latest_messages),
+                            )
                         for message in update.get("messages", []):
                             if node == "model" and isinstance(message, AIMessage):
                                 for call in message.tool_calls:

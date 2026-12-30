@@ -116,6 +116,9 @@ export type TimelineEvent = {
   /** file.changed：变更路径与摘要。 */
   path?: string;
   summary?: string;
+  /** context.summarized：被压缩的旧消息数与摘要长度。 */
+  compressedMessages?: number;
+  summaryLength?: number;
 };
 
 export async function sendMessage(
