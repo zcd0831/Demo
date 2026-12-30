@@ -94,15 +94,6 @@ def _content_text(content: Any) -> str:
     return ""
 
 
-def _last_assistant_text(messages: list) -> str:
-    for message in reversed(messages):
-        if isinstance(message, AIMessage):
-            text = _content_text(message.content).strip()
-            if text:
-                return text
-    return ""
-
-
 class RunManager:
     """维护运行中的 run，并在独立线程里驱动 LangChain Agent。"""
 
@@ -304,13 +295,24 @@ class RunManager:
             await stream.aclose()
 
         _write_messages(game_dir, latest_messages)
-        summary = tool_state["finish_summary"] or _last_assistant_text(latest_messages)
+        summary = tool_state["finish_summary"]
+        if not summary:
+            # finish 通过校验才会记录 summary；没有通过校验的 finish 不产生 run.finished。
+            self._events.append(
+                game_id,
+                {
+                    "type": "run.failed",
+                    "runId": run_id,
+                    "error": "本轮未通过静态校验的 finish 结束，请重试并重新调用 finish。",
+                },
+            )
+            return
         self._events.append(
             game_id,
             {
                 "type": "run.finished",
                 "runId": run_id,
-                "summary": summary or "本轮已完成。",
+                "summary": summary,
             },
         )
 
