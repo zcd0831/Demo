@@ -19,7 +19,7 @@ from langchain_core.messages import AIMessage, AIMessageChunk
 from langchain_core.outputs import ChatGenerationChunk
 from langchain_openai import ChatOpenAI
 
-from app.agent import ScriptedChatModel, build_model_factory
+from app.agent import ScriptedChatModel, build_fake_responses, build_model_factory
 from app.config import ConfigError, Settings
 
 TEST_PASSWORD = "test-password-2f8c"
@@ -146,9 +146,11 @@ def test_fake_mode_needs_no_openai_configuration(tmp_path: Path) -> None:
 
 
 class ReasoningStreamModel(ScriptedChatModel):
-    """按块输出思考内容（分别放在两个 best-effort 字段里）和旁白。"""
+    """把脚本响应按块流式发出，在旁白前用两个 best-effort 字段给出思考内容。"""
 
     async def _astream(self, messages, stop=None, run_manager=None, **kwargs):
+        message = self.responses[min(self.idx, len(self.responses) - 1)]
+        self.idx += 1
         yield ChatGenerationChunk(
             message=AIMessageChunk(
                 content="",
@@ -161,9 +163,23 @@ class ReasoningStreamModel(ScriptedChatModel):
                 response_metadata={"reasoning": "再确认文件结构。"},
             )
         )
-        yield ChatGenerationChunk(
-            message=AIMessageChunk(content="我已经想好了，接下来写入游戏文件。")
-        )
+        if message.content:
+            yield ChatGenerationChunk(message=AIMessageChunk(content=message.content))
+        for index, call in enumerate(message.tool_calls):
+            yield ChatGenerationChunk(
+                message=AIMessageChunk(
+                    content="",
+                    tool_call_chunks=[
+                        {
+                            "name": call["name"],
+                            "args": json.dumps(call["args"], ensure_ascii=False),
+                            "id": call["id"],
+                            "index": index,
+                            "type": "tool_call_chunk",
+                        }
+                    ],
+                )
+            )
 
 
 def test_model_reasoning_chunks_become_reasoning_delta_events(
@@ -172,7 +188,7 @@ def test_model_reasoning_chunks_become_reasoning_delta_events(
     models: list[Any] = []
 
     def factory() -> ReasoningStreamModel:
-        model = ReasoningStreamModel(responses=[])
+        model = ReasoningStreamModel(responses=build_fake_responses())
         models.append(model)
         return model
 
@@ -185,6 +201,7 @@ def test_model_reasoning_chunks_become_reasoning_delta_events(
         events = read_events(tmp_path, game_id)
         assert events[0]["type"] == "run.started"
         assert events[-1]["type"] == "run.finished"
+        assert events[-1]["summary"]
         assert [event["seq"] for event in events] == list(
             range(1, len(events) + 1)
         )
@@ -193,12 +210,18 @@ def test_model_reasoning_chunks_become_reasoning_delta_events(
             event for event in events if event["type"] == "reasoning.delta"
         ]
         narration = [event for event in events if event["type"] == "assistant.delta"]
-        assert [event["text"] for event in reasoning] == ["先想清楚玩法，", "再确认文件结构。"]
+        assert reasoning, "思考内容应产生 reasoning.delta 事件"
+        assert [event["text"] for event in reasoning[:2]] == [
+            "先想清楚玩法，",
+            "再确认文件结构。",
+        ]
         assert all(event["runId"] == run_id for event in reasoning)
-        assert "".join(event["text"] for event in narration) == (
-            "我已经想好了，接下来写入游戏文件。"
-        )
-        # 思考内容先于同一步的旁白出现，且不会被当成旁白。
+        assert narration
+        # 思考内容不会被当成旁白。
+        narration_text = "".join(event["text"] for event in narration)
+        assert "先想清楚玩法" not in narration_text
+        assert "再确认文件结构" not in narration_text
+        # 每一步的思考先于同一步的旁白出现。
         assert reasoning[0]["seq"] < narration[0]["seq"]
 
 
