@@ -23,18 +23,32 @@ MessageFactory = Callable[[], BaseChatModel]
 
 # 每个游戏的数据目录里只允许 Agent 操作游戏文件；这些文件由后端管理。
 INTERNAL_FILES = frozenset({"meta.json", "messages.json", "events.jsonl"})
+# 游戏文件白名单：可位于子目录，但扩展名只允许这三种。
+ALLOWED_EXTENSIONS = frozenset({".html", ".js", ".css"})
+# 单个游戏所有游戏文件累计上限。
+MAX_GAME_BYTES = 3 * 1024 * 1024
 MAX_READ_CHARS = 30_000
 SAMPLE_GAME_PATH = Path(__file__).with_name("sample_game.html")
+# 会修改游戏文件的工具：run 据其成功结果发出 file.changed 事件。
+FILE_CHANGE_TOOLS = frozenset({"write_file", "edit_file", "delete_file"})
+TOOL_ERROR_PREFIX = "错误："
+
+
+def has_internal_segment(relative: str) -> bool:
+    """相对路径的任意一段命中内部文件名即视为不可访问。"""
+    return any(part.lower() in INTERNAL_FILES for part in Path(relative).parts)
+
 
 SYSTEM_PROMPT = """你是「小游戏工坊」的网页小游戏制作助手，用中文和用户交流。
 
 工作方式：
 1. 先用 list_files 和 read_file 了解游戏目录当前有哪些文件，再决定怎么改；修改已有游戏时不要凭空覆盖。
-2. 用 write_file 写出完整的游戏文件，入口固定为 index.html，其他文件用相对路径引用。
-3. 只写 HTML / JS / CSS 文本文件，不要写入 meta.json、messages.json、events.jsonl 等内部文件。
-4. 游戏必须可以直接试玩：有开始、结束和重新开始，支持键盘操作，也支持触屏，画面自适应视口。
-5. 游戏状态只保存在内存里；禁止使用 localStorage、sessionStorage、cookie、fetch、WebSocket，也不要引用任何外部网络资源或 CDN。
-6. 一轮结束时调用 finish(summary)，summary 用一两句中文说明这一轮做了什么。"""
+2. 用 write_file 写出完整的游戏文件，入口固定为 index.html，其他文件用相对路径引用（可以放在 css/、js/ 这类子目录里）。
+3. 小改动优先用 edit_file(path, old_string, new_string, replace_all)，删除不再需要的文件用 delete_file(path)。
+4. 只操作游戏目录内的 HTML / JS / CSS 文本文件；内部文件由系统管理，工具无法读写。单个游戏的所有游戏文件累计不能超过 3MB。
+5. 游戏必须可以直接试玩：有开始、结束和重新开始，支持键盘操作，也支持触屏，画面自适应视口。
+6. 游戏状态只保存在内存里；禁止使用 localStorage、sessionStorage、cookie、fetch、WebSocket，也不要引用任何外部网络资源或 CDN。
+7. 一轮结束时调用 finish(summary)，summary 用一两句中文说明这一轮做了什么。"""
 
 
 class ScriptedChatModel(BaseChatModel):
@@ -151,14 +165,15 @@ def build_tools(game_dir: Path) -> tuple[list, dict[str, str | None]]:
         if resolved != game_dir and not resolved.is_relative_to(game_dir):
             raise ValueError(f"路径越出游戏目录：{raw_path}")
         relative = resolved.relative_to(game_dir).as_posix()
-        if relative in INTERNAL_FILES:
+        if has_internal_segment(relative):
             raise ValueError(f"不能读写内部文件：{relative}")
+        if resolved.suffix.lower() not in ALLOWED_EXTENSIONS:
+            raise ValueError(f"只允许操作 .html / .js / .css 文件：{relative}")
         return resolved, relative
 
-    @tool
-    def list_files() -> str:
-        """列出当前游戏目录里可操作的 HTML/JS/CSS 文件（相对路径）。"""
-        files: list[str] = []
+    def game_file_paths() -> list[tuple[Path, str]]:
+        """游戏目录内所有工具可见的游戏文件（去重、跳过符号链接外的路径）。"""
+        found: dict[Path, str] = {}
         for path in sorted(game_dir.rglob("*")):
             if not path.is_file():
                 continue
@@ -166,9 +181,37 @@ def build_tools(game_dir: Path) -> tuple[list, dict[str, str | None]]:
             if not resolved.is_relative_to(game_dir):
                 continue
             relative = resolved.relative_to(game_dir).as_posix()
-            if relative in INTERNAL_FILES:
+            if has_internal_segment(relative):
                 continue
-            files.append(relative)
+            if resolved.suffix.lower() not in ALLOWED_EXTENSIONS:
+                continue
+            found[resolved] = relative
+        return list(found.items())
+
+    def total_game_bytes(exclude: Path | None = None) -> int:
+        total = 0
+        for path, _relative in game_file_paths():
+            if exclude is not None and path == exclude:
+                continue
+            try:
+                total += path.stat().st_size
+            except OSError:
+                continue
+        return total
+
+    def atomic_write(target: Path, data: bytes) -> None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temp_path = target.with_name(f".{target.name}.{secrets.token_hex(4)}.tmp")
+        try:
+            temp_path.write_bytes(data)
+            os.replace(temp_path, target)
+        finally:
+            temp_path.unlink(missing_ok=True)
+
+    @tool
+    def list_files() -> str:
+        """列出当前游戏目录里可操作的 HTML/JS/CSS 文件（相对路径）。"""
+        files = sorted(relative for _path, relative in game_file_paths())
         return "\n".join(files) if files else "（目录为空）"
 
     @tool
@@ -177,13 +220,13 @@ def build_tools(game_dir: Path) -> tuple[list, dict[str, str | None]]:
         try:
             target, relative = resolve_path(path)
         except ValueError as exc:
-            return f"错误：{exc}"
+            return f"{TOOL_ERROR_PREFIX}{exc}"
         if not target.is_file():
-            return f"错误：文件不存在：{relative}"
+            return f"{TOOL_ERROR_PREFIX}文件不存在：{relative}"
         try:
             content = target.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as exc:
-            return f"错误：无法读取 {relative}：{exc}"
+            return f"{TOOL_ERROR_PREFIX}无法读取 {relative}：{exc}"
         start = max(0, int(offset))
         count = max(1, min(int(limit), MAX_READ_CHARS))
         chunk = content[start : start + count]
@@ -193,33 +236,95 @@ def build_tools(game_dir: Path) -> tuple[list, dict[str, str | None]]:
 
     @tool
     def write_file(path: str, content: str) -> str:
-        """把文本内容原子写入游戏目录内的文件；路径必须位于游戏目录内。"""
+        """把文本内容原子写入游戏目录内的 HTML/JS/CSS 文件（路径必须位于游戏目录内）。"""
         try:
             target, relative = resolve_path(path)
         except ValueError as exc:
-            return f"错误：{exc}"
+            return f"{TOOL_ERROR_PREFIX}{exc}"
         if target == game_dir or target.is_dir():
-            return f"错误：路径不是文件：{relative}"
+            return f"{TOOL_ERROR_PREFIX}路径不是文件：{relative}"
         data = content.encode("utf-8")
+        total = total_game_bytes(exclude=target) + len(data)
+        if total > MAX_GAME_BYTES:
+            return (
+                f"{TOOL_ERROR_PREFIX}游戏文件总量将超过 3MB 上限"
+                f"（当前其他文件 {total - len(data)} 字节，本次 {len(data)} 字节）。"
+                "请精简内容后再写入。"
+            )
         try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            temp_path = target.with_name(f".{target.name}.{secrets.token_hex(4)}.tmp")
-            try:
-                temp_path.write_bytes(data)
-                os.replace(temp_path, target)
-            finally:
-                temp_path.unlink(missing_ok=True)
+            atomic_write(target, data)
         except OSError as exc:
-            return f"错误：写入 {relative} 失败：{exc}"
+            return f"{TOOL_ERROR_PREFIX}写入 {relative} 失败：{exc}"
         return f"已写入 {relative}（{len(data)} 字节）"
+
+    @tool
+    def edit_file(
+        path: str,
+        old_string: str,
+        new_string: str,
+        replace_all: bool = False,
+    ) -> str:
+        """在游戏文件内替换文本；old_string 必须在文件中唯一出现，或设置 replace_all=true。"""
+        try:
+            target, relative = resolve_path(path)
+        except ValueError as exc:
+            return f"{TOOL_ERROR_PREFIX}{exc}"
+        if not target.is_file():
+            return f"{TOOL_ERROR_PREFIX}文件不存在：{relative}"
+        if not isinstance(old_string, str) or not old_string:
+            return f"{TOOL_ERROR_PREFIX}old_string 不能为空。"
+        if not isinstance(new_string, str):
+            return f"{TOOL_ERROR_PREFIX}new_string 必须是字符串。"
+        try:
+            content = target.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            return f"{TOOL_ERROR_PREFIX}无法读取 {relative}：{exc}"
+        occurrences = content.count(old_string)
+        if occurrences == 0:
+            return f"{TOOL_ERROR_PREFIX}在 {relative} 中没有找到要替换的文本。"
+        if occurrences > 1 and not replace_all:
+            return (
+                f"{TOOL_ERROR_PREFIX}要替换的文本在 {relative} 中出现 {occurrences} 次，"
+                "请提供更长、唯一的上下文，或设置 replace_all=true。"
+            )
+        updated = content.replace(old_string, new_string)
+        data = updated.encode("utf-8")
+        total = total_game_bytes(exclude=target) + len(data)
+        if total > MAX_GAME_BYTES:
+            return (
+                f"{TOOL_ERROR_PREFIX}游戏文件总量将超过 3MB 上限"
+                f"（当前其他文件 {total - len(data)} 字节，修改后 {len(data)} 字节）。"
+                "请精简内容后再修改。"
+            )
+        try:
+            atomic_write(target, data)
+        except OSError as exc:
+            return f"{TOOL_ERROR_PREFIX}写入 {relative} 失败：{exc}"
+        replaced = occurrences if replace_all else 1
+        return f"已修改 {relative}（替换 {replaced} 处）"
+
+    @tool
+    def delete_file(path: str) -> str:
+        """删除游戏目录内的 HTML/JS/CSS 文件。"""
+        try:
+            target, relative = resolve_path(path)
+        except ValueError as exc:
+            return f"{TOOL_ERROR_PREFIX}{exc}"
+        if not target.is_file():
+            return f"{TOOL_ERROR_PREFIX}文件不存在：{relative}"
+        try:
+            target.unlink()
+        except OSError as exc:
+            return f"{TOOL_ERROR_PREFIX}删除 {relative} 失败：{exc}"
+        return f"已删除 {relative}"
 
     @tool
     def finish(summary: str) -> str:
         """结束本轮生成；summary 用一两句中文说明这一轮做了什么。"""
         cleaned = summary.strip() if isinstance(summary, str) else ""
         if not cleaned:
-            return "错误：finish 需要提供一两句中文说明。"
+            return f"{TOOL_ERROR_PREFIX}finish 需要提供一两句中文说明。"
         state["finish_summary"] = cleaned
         return f"已结束本轮：{cleaned}"
 
-    return [list_files, read_file, write_file, finish], state
+    return [list_files, read_file, write_file, edit_file, delete_file, finish], state
