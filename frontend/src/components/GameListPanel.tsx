@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 
 import type { Game } from "../api";
+import { messageOf } from "../errors";
 
 type Props = {
   games: Game[];
@@ -62,7 +63,7 @@ export function GameListPanel({
       setEditingId(null);
       setDraft("");
     } catch (err) {
-      setRenameError(err instanceof Error ? err.message : "改名失败，请稍后重试。");
+      setRenameError(messageOf(err, "改名失败，请稍后重试。"));
     } finally {
       setSaving(false);
     }

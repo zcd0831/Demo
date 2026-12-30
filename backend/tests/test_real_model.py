@@ -1,7 +1,8 @@
-"""真实模型接线：配置、思考内容事件与模型错误映射（不访问外部 API）。
+"""真实模型接线：思考内容事件与模型错误映射（不访问外部模型/网络 API）。
 
-配置类断言走 ``Settings.from_env`` / 模型工厂；run 行为通过 HTTP API 与
-可注入的脚本化假模型验证，与 ``LLM_MODE=fake`` 使用同一接入点。
+模型工厂字段与配置必填项属于进程级启动行为，统一由
+``test_startup_config.py`` 通过 ``python -m app --check`` 覆盖；这里只保留
+HTTP/SSE API 行为断言，模型通过可注入的脚本化假模型接入。
 """
 
 from __future__ import annotations
@@ -17,10 +18,8 @@ import pytest
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage, AIMessageChunk
 from langchain_core.outputs import ChatGenerationChunk
-from langchain_openai import ChatOpenAI
 
-from app.agent import ScriptedChatModel, build_fake_responses, build_model_factory
-from app.config import ConfigError, Settings
+from app.agent import ScriptedChatModel, build_fake_responses
 
 TEST_PASSWORD = "test-password-2f8c"
 DEFAULT_MESSAGE = "做一个接星星的小游戏"
@@ -57,92 +56,6 @@ def wait_until_idle(client: TestClient, game_id: str, timeout: float = 15) -> No
 def read_events(tmp_path: Path, game_id: str) -> list[dict[str, Any]]:
     path = tmp_path / "data" / "games" / game_id / "events.jsonl"
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
-
-
-def openai_env(tmp_path: Path, **overrides: str) -> dict[str, str]:
-    env = {
-        "GAME_AGENT_DATA_DIR": str(tmp_path / "data"),
-        "APP_PASSWORD": TEST_PASSWORD,
-        "OPENAI_BASE_URL": "https://llm.example.invalid/v1",
-        "OPENAI_API_KEY": "sk-test-not-a-real-key",
-        "OPENAI_MODEL": "example-model",
-    }
-    env.update(overrides)
-    return env
-
-
-def test_openai_mode_is_default_and_builds_chat_openai_with_defaults(
-    tmp_path: Path,
-) -> None:
-    settings = Settings.from_env(openai_env(tmp_path))
-
-    assert settings.llm_mode == "openai"
-    assert settings.openai_temperature == 0.3
-    assert settings.openai_max_tokens == 8192
-
-    model = build_model_factory(settings)()
-
-    assert isinstance(model, ChatOpenAI)
-    assert model.model_name == "example-model"
-    assert model.openai_api_base == "https://llm.example.invalid/v1"
-    assert model.openai_api_key.get_secret_value() == "sk-test-not-a-real-key"
-    assert model.temperature == 0.3
-    assert model.max_tokens == 8192
-
-
-def test_openai_temperature_and_max_tokens_can_be_overridden(tmp_path: Path) -> None:
-    settings = Settings.from_env(
-        openai_env(tmp_path, OPENAI_TEMPERATURE="0.7", OPENAI_MAX_TOKENS="2048")
-    )
-
-    assert settings.openai_temperature == 0.7
-    assert settings.openai_max_tokens == 2048
-    model = build_model_factory(settings)()
-    assert isinstance(model, ChatOpenAI)
-    assert model.temperature == 0.7
-    assert model.max_tokens == 2048
-
-
-def test_openai_mode_requires_base_url_key_and_model(tmp_path: Path) -> None:
-    with pytest.raises(ConfigError) as excinfo:
-        Settings.from_env(
-            {
-                "GAME_AGENT_DATA_DIR": str(tmp_path / "data"),
-                "APP_PASSWORD": TEST_PASSWORD,
-            }
-        )
-
-    message = str(excinfo.value)
-    for name in ("OPENAI_BASE_URL", "OPENAI_API_KEY", "OPENAI_MODEL"):
-        assert name in message
-
-
-@pytest.mark.parametrize(
-    "overrides",
-    [
-        {"OPENAI_TEMPERATURE": "not-a-number"},
-        {"OPENAI_MAX_TOKENS": "0"},
-        {"OPENAI_MAX_TOKENS": "many"},
-    ],
-)
-def test_invalid_openai_numeric_config_is_rejected(
-    tmp_path: Path, overrides: dict[str, str]
-) -> None:
-    with pytest.raises(ConfigError):
-        Settings.from_env(openai_env(tmp_path, **overrides))
-
-
-def test_fake_mode_needs_no_openai_configuration(tmp_path: Path) -> None:
-    settings = Settings.from_env(
-        {
-            "GAME_AGENT_DATA_DIR": str(tmp_path / "data"),
-            "APP_PASSWORD": TEST_PASSWORD,
-            "LLM_MODE": "fake",
-        }
-    )
-
-    assert settings.llm_mode == "fake"
-    assert isinstance(build_model_factory(settings)(), ScriptedChatModel)
 
 
 class ReasoningStreamModel(ScriptedChatModel):

@@ -11,6 +11,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 
 # 测试进程不能继承开发者本机的配置，否则“缺失”场景会被真实值掩盖。
@@ -125,3 +127,65 @@ def test_openai_mode_passes_startup_check_with_model_configuration(
 
     assert result.returncode == 0, result.stderr
     assert "配置检查通过" in result.stdout
+
+
+def test_data_dir_inside_repository_fails_startup() -> None:
+    # 数据目录落在仓库内会污染版本库；启动校验必须拒绝且不创建目录。
+    target = BACKEND_DIR / "tests" / "data-inside-repo-must-not-be-created"
+    assert not target.exists()
+    result = start_backend(
+        {
+            "GAME_AGENT_DATA_DIR": str(target),
+            "APP_PASSWORD": "correct horse battery staple",
+            "LLM_MODE": "fake",
+        },
+        "--check",
+    )
+
+    assert result.returncode != 0
+    assert "启动失败" in result.stderr
+    assert "GAME_AGENT_DATA_DIR" in result.stderr
+    assert "仓库" in result.stderr
+    assert not target.exists()
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("OPENAI_TEMPERATURE", "not-a-number"),
+        ("OPENAI_MAX_TOKENS", "0"),
+        ("OPENAI_MAX_TOKENS", "many"),
+    ],
+)
+def test_invalid_openai_numeric_config_fails_startup(
+    tmp_path: Path, name: str, value: str
+) -> None:
+    result = start_backend(
+        {
+            "GAME_AGENT_DATA_DIR": str(tmp_path / "data"),
+            "APP_PASSWORD": "correct horse battery staple",
+            "LLM_MODE": "fake",
+            name: value,
+        },
+        "--check",
+    )
+
+    assert result.returncode != 0
+    assert "启动失败" in result.stderr
+    assert name in result.stderr
+
+
+def test_repository_root_itself_fails_as_data_dir() -> None:
+    result = start_backend(
+        {
+            "GAME_AGENT_DATA_DIR": str(BACKEND_DIR.parent),
+            "APP_PASSWORD": "correct horse battery staple",
+            "LLM_MODE": "fake",
+        },
+        "--check",
+    )
+
+    assert result.returncode != 0
+    assert "启动失败" in result.stderr
+    assert "GAME_AGENT_DATA_DIR" in result.stderr
+    assert "仓库" in result.stderr

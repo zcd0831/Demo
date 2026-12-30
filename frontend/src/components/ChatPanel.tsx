@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 
 import type { Game, TimelineEvent } from "../api";
+import { messageOf } from "../errors";
+import { isTerminalRunEventType } from "../events";
 
 type Props = {
   game: Game | null;
@@ -52,12 +54,7 @@ function buildTimeline(events: TimelineEvent[]): TimelineItem[] {
     if (event.type === "tool.finished" && event.callId) {
       finishedByCall.set(`${event.runId ?? ""}:${event.callId}`, event);
     }
-    if (
-      (event.type === "run.finished" ||
-        event.type === "run.failed" ||
-        event.type === "run.cancelled") &&
-      event.runId
-    ) {
+    if (isTerminalRunEventType(event.type) && event.runId) {
       terminalRuns.add(event.runId);
     }
   }
@@ -263,11 +260,7 @@ export function ChatPanel({
       await onSend(content);
       setDraft("");
     } catch (error) {
-      setSendError(
-        error instanceof Error && error.message
-          ? error.message
-          : "发送失败，请稍后重试。",
-      );
+      setSendError(messageOf(error, "发送失败，请稍后重试。"));
     } finally {
       setSending(false);
     }
@@ -288,11 +281,7 @@ export function ChatPanel({
       await onCancel();
     } catch (error) {
       setCancelling(false);
-      setSendError(
-        error instanceof Error && error.message
-          ? error.message
-          : "停止失败，请稍后重试。",
-      );
+      setSendError(messageOf(error, "停止失败，请稍后重试。"));
     }
   }
 
