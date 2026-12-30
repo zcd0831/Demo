@@ -185,12 +185,8 @@ class ReasoningStreamModel(ScriptedChatModel):
 def test_model_reasoning_chunks_become_reasoning_delta_events(
     make_client: Any, tmp_path: Path
 ) -> None:
-    models: list[Any] = []
-
     def factory() -> ReasoningStreamModel:
-        model = ReasoningStreamModel(responses=build_fake_responses())
-        models.append(model)
-        return model
+        return ReasoningStreamModel(responses=build_fake_responses())
 
     with make_client(model_factory=factory) as client:
         login(client)
