@@ -138,3 +138,14 @@ export async function sendMessage(
   }
   return body.runId;
 }
+
+/** 请求停止当前 run；该请求是幂等的，run 刚好结束时也视为成功。 */
+export async function cancelRun(gameId: string): Promise<void> {
+  const response = await fetch(`/api/games/${encodeURIComponent(gameId)}/cancel`, {
+    method: "POST",
+    credentials: "same-origin",
+  });
+  if (!response.ok) {
+    throw new Error(await errorMessage(response, "停止失败，请稍后重试"));
+  }
+}

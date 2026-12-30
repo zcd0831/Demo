@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
 import time
@@ -10,10 +11,18 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage, messages_from_dict
+from langchain_core.messages import (
+    AIMessage,
+    AIMessageChunk,
+    HumanMessage,
+    ToolMessage,
+    messages_from_dict,
+)
+from langchain_core.outputs import ChatGenerationChunk
+from langchain_core.tools import tool
 from pydantic import Field
 
-from app.agent import ScriptedChatModel, build_fake_responses
+from app.agent import ScriptedChatModel, build_fake_responses, build_tools
 from app.config import Settings
 from app.main import create_app
 
@@ -58,6 +67,24 @@ def read_events(tmp_path: Path, game_id: str) -> list[dict[str, Any]]:
 def read_messages(tmp_path: Path, game_id: str) -> list:
     path = tmp_path / "data" / "games" / game_id / "messages.json"
     return messages_from_dict(json.loads(path.read_text(encoding="utf-8")))
+
+
+def wait_for_event(
+    tmp_path: Path,
+    game_id: str,
+    predicate: Any,
+    timeout: float = 15,
+) -> dict[str, Any]:
+    """轮询持久化事件，等某个事件出现；事件先落盘再被 SSE 推送。"""
+    deadline = time.monotonic() + timeout
+    events_path = tmp_path / "data" / "games" / game_id / "events.jsonl"
+    while time.monotonic() < deadline:
+        if events_path.is_file():
+            for event in read_events(tmp_path, game_id):
+                if predicate(event):
+                    return event
+        time.sleep(0.02)
+    raise AssertionError(f"游戏 {game_id} 等待事件超时")
 
 
 def test_fake_mode_generates_playable_game_without_api_key(
@@ -373,3 +400,366 @@ def test_empty_message_is_rejected(client: TestClient, password: str, content: s
     response = client.post(f"/api/games/{game_id}/messages", json={"content": content})
 
     assert response.status_code == 422
+
+
+class SlowStreamingModel(ScriptedChatModel):
+    """先输出一段旁白，然后挂起，直到被取消或超时。"""
+
+    started: Any = None
+
+    async def _astream(self, messages, stop=None, run_manager=None, **kwargs):
+        if self.started is not None:
+            self.started.set()
+        yield ChatGenerationChunk(message=AIMessageChunk(content="正在构思游戏…"))
+        await asyncio.sleep(30)
+        yield ChatGenerationChunk(message=AIMessageChunk(content="完成"))
+
+
+def test_cancel_stops_streaming_model_and_discards_incomplete_assistant_message(
+    make_client, password: str, tmp_path: Path
+) -> None:
+    started = threading.Event()
+    models: list[Any] = []
+
+    def factory() -> Any:
+        if not models:
+            model: Any = SlowStreamingModel(responses=[], started=started)
+        else:
+            model = RecordingModel(responses=build_fake_responses())
+        models.append(model)
+        return model
+
+    with make_client(model_factory=factory) as client:
+        login(client, password)
+        game_id = create_game(client)
+        run_id = send_message(client, game_id, "第一轮：做一个赛车游戏")
+        assert started.wait(timeout=15), "模型流式调用没有开始"
+
+        cancelling = client.post(f"/api/games/{game_id}/cancel")
+        assert cancelling.status_code == 204
+        wait_until_idle(client, game_id)
+
+        events = read_events(tmp_path, game_id)
+        assert events[-1]["type"] == "run.cancelled"
+        assert events[-1]["runId"] == run_id
+        assert not any(event["type"] == "run.finished" for event in events)
+        assert client.get(f"/api/games/{game_id}").json()["running"] is False
+
+        # 未完成的流式助手消息被丢弃，本轮用户消息保留。
+        messages = read_messages(tmp_path, game_id)
+        assert [m.content for m in messages if isinstance(m, HumanMessage)] == [
+            "第一轮：做一个赛车游戏"
+        ]
+        assert not any(isinstance(m, AIMessage) for m in messages)
+
+        # 停止后可以立即继续发消息，下一轮上下文带上被停止那轮的用户消息。
+        send_message(client, game_id, "第二轮：继续")
+        wait_until_idle(client, game_id)
+        assert len(models) == 2
+        next_run_input = models[1].seen[0]
+        assert [m.content for m in next_run_input if isinstance(m, HumanMessage)] == [
+            "第一轮：做一个赛车游戏",
+            "第二轮：继续",
+        ]
+        assert read_events(tmp_path, game_id)[-1]["type"] == "run.finished"
+
+
+def test_cancel_waits_for_issued_tool_step_then_stops(
+    make_client, password: str, tmp_path: Path
+) -> None:
+    gate = threading.Event()
+    models: list[Any] = []
+
+    def tools_factory(game_dir: Path):
+        tools, state = build_tools(game_dir)
+
+        @tool
+        async def slow_tool() -> str:
+            """等待测试放行的慢工具。"""
+            await asyncio.to_thread(gate.wait, 15)
+            return "slow_done"
+
+        return [*tools, slow_tool], state
+
+    def factory() -> Any:
+        model = RecordingModel(
+            responses=[
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "slow_tool",
+                            "args": {},
+                            "id": "call_slow",
+                            "type": "tool_call",
+                        }
+                    ],
+                ),
+                AIMessage(content="下一轮模型不应被调用"),
+            ]
+        )
+        models.append(model)
+        return model
+
+    with make_client(model_factory=factory, tools_factory=tools_factory) as client:
+        login(client, password)
+        game_id = create_game(client)
+        run_id = send_message(client, game_id, "第一轮：做一个游戏")
+        wait_for_event(
+            tmp_path,
+            game_id,
+            lambda event: event["type"] == "tool.started"
+            and event["name"] == "slow_tool",
+        )
+
+        cancelling = client.post(f"/api/games/{game_id}/cancel")
+        assert cancelling.status_code == 204
+        # 已发出的工具调用要等这一工具步骤完成，不能把工具结果丢掉。
+        time.sleep(0.2)
+        assert client.get(f"/api/games/{game_id}").json()["running"] is True
+        assert not any(
+            event["type"] == "run.cancelled" for event in read_events(tmp_path, game_id)
+        )
+
+        gate.set()
+        wait_until_idle(client, game_id)
+
+        events = read_events(tmp_path, game_id)
+        assert events[-1]["type"] == "run.cancelled"
+        assert events[-1]["runId"] == run_id
+        assert not any(event["type"] == "run.finished" for event in events)
+        tool_finished = [event for event in events if event["type"] == "tool.finished"]
+        assert len(tool_finished) == 1
+        assert tool_finished[0]["name"] == "slow_tool"
+        assert tool_finished[0]["ok"] is True
+
+        # 已完成的工具步骤与结果成对保留，下一轮模型不会再被调用。
+        messages = read_messages(tmp_path, game_id)
+        assert any(
+            isinstance(message, AIMessage)
+            and any(call["name"] == "slow_tool" for call in message.tool_calls)
+            for message in messages
+        )
+        assert any(
+            isinstance(message, ToolMessage)
+            and message.tool_call_id == "call_slow"
+            and "slow_done" in message.content
+            for message in messages
+        )
+        assert len(models[0].seen) == 1
+
+        # 停止后下一轮立即继续，并且上下文包含这轮已完成的工具步骤。
+        send_message(client, game_id, "第二轮：继续")
+        wait_until_idle(client, game_id)
+        assert len(models) == 2
+        next_run_input = models[1].seen[0]
+        assert any(
+            isinstance(message, ToolMessage) and message.tool_call_id == "call_slow"
+            for message in next_run_input
+        )
+        assert [m.content for m in next_run_input if isinstance(m, HumanMessage)] == [
+            "第一轮：做一个游戏",
+            "第二轮：继续",
+        ]
+
+
+def test_run_fails_when_tool_calls_exceed_limit(
+    make_client, password: str, tmp_path: Path
+) -> None:
+    responses = [
+        AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "list_files",
+                    "args": {},
+                    "id": f"call_{index}",
+                    "type": "tool_call",
+                }
+            ],
+        )
+        for index in range(60)
+    ]
+    models: list[Any] = []
+
+    def factory() -> Any:
+        if not models:
+            model: Any = ScriptedChatModel(responses=responses)
+        else:
+            model = RecordingModel(responses=build_fake_responses())
+        models.append(model)
+        return model
+
+    with make_client(model_factory=factory) as client:
+        login(client, password)
+        game_id = create_game(client)
+        run_id = send_message(client, game_id, "第一轮：疯狂调用工具")
+        wait_until_idle(client, game_id, timeout=30)
+
+        events = read_events(tmp_path, game_id)
+        assert events[-1]["type"] == "run.failed"
+        assert events[-1]["runId"] == run_id
+        assert "50" in events[-1]["error"]
+        assert not any(event["type"] == "run.finished" for event in events)
+        assert client.get(f"/api/games/{game_id}").json()["running"] is False
+
+        # 最多允许 50 次工具调用，消息状态里不留下未配对的 tool_calls。
+        started = [event for event in events if event["type"] == "tool.started"]
+        assert len(started) == 50
+        messages = read_messages(tmp_path, game_id)
+        tool_ids = {
+            message.tool_call_id
+            for message in messages
+            if isinstance(message, ToolMessage)
+        }
+        assert len(tool_ids) == 50
+        for message in messages:
+            if isinstance(message, AIMessage):
+                for call in message.tool_calls:
+                    assert call["id"] in tool_ids
+
+        # 失败后仍能继续发消息，下一轮模型看到失败前已完成的步骤。
+        send_message(client, game_id, "第二轮：重新开始")
+        wait_until_idle(client, game_id)
+        assert len(models) == 2
+        next_run_input = models[1].seen[0]
+        assert [m.content for m in next_run_input if isinstance(m, HumanMessage)] == [
+            "第一轮：疯狂调用工具",
+            "第二轮：重新开始",
+        ]
+        assert sum(isinstance(m, ToolMessage) for m in next_run_input) == 50
+
+
+def test_run_times_out_with_readable_failure(
+    make_client, password: str, tmp_path: Path
+) -> None:
+    started = threading.Event()
+    models: list[Any] = []
+
+    def factory() -> Any:
+        if not models:
+            model: Any = SlowStreamingModel(responses=[], started=started)
+        else:
+            model = RecordingModel(responses=build_fake_responses())
+        models.append(model)
+        return model
+
+    with make_client(model_factory=factory, run_timeout_seconds=0.5) as client:
+        login(client, password)
+        game_id = create_game(client)
+        run_id = send_message(client, game_id, "第一轮：一直生成")
+        assert started.wait(timeout=15), "模型调用没有开始"
+        wait_until_idle(client, game_id)
+
+        events = read_events(tmp_path, game_id)
+        assert events[-1]["type"] == "run.failed"
+        assert events[-1]["runId"] == run_id
+        assert "超时" in events[-1]["error"]
+        assert not any(event["type"] == "run.finished" for event in events)
+        assert client.get(f"/api/games/{game_id}").json()["running"] is False
+
+        messages = read_messages(tmp_path, game_id)
+        assert [m.content for m in messages if isinstance(m, HumanMessage)] == [
+            "第一轮：一直生成"
+        ]
+        assert not any(isinstance(m, AIMessage) for m in messages)
+
+        # 超时失败后可以立刻继续，下一轮上下文保留失败那轮的用户消息。
+        send_message(client, game_id, "第二轮：继续")
+        wait_until_idle(client, game_id)
+        assert len(models) == 2
+        next_run_input = models[1].seen[0]
+        assert [m.content for m in next_run_input if isinstance(m, HumanMessage)] == [
+            "第一轮：一直生成",
+            "第二轮：继续",
+        ]
+
+
+class FailingAfterResponsesModel(ScriptedChatModel):
+    """先按脚本完成前面的步骤，到指定调用次数后抛模型错误。"""
+
+    fail_after: Any = None
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        if self.fail_after is not None and self.idx >= self.fail_after:
+            raise RuntimeError("模型服务不可用")
+        return super()._generate(
+            messages, stop=stop, run_manager=run_manager, **kwargs
+        )
+
+
+def test_model_failure_preserves_completed_steps_written_game_and_preview(
+    make_client, password: str, tmp_path: Path
+) -> None:
+    models: list[Any] = []
+    html = "<!doctype html><html><body><h1>已写入的游戏</h1></body></html>"
+
+    def factory() -> Any:
+        if not models:
+            model: Any = FailingAfterResponsesModel(
+                responses=[
+                    AIMessage(
+                        content="",
+                        tool_calls=[
+                            {
+                                "name": "write_file",
+                                "args": {"path": "index.html", "content": html},
+                                "id": "call_write",
+                                "type": "tool_call",
+                            }
+                        ],
+                    )
+                ],
+                fail_after=1,
+            )
+        else:
+            model = RecordingModel(responses=build_fake_responses())
+        models.append(model)
+        return model
+
+    with make_client(model_factory=factory) as client:
+        login(client, password)
+        game_id = create_game(client)
+        run_id = send_message(client, game_id, "第一轮：先写页面")
+        wait_until_idle(client, game_id)
+
+        events = read_events(tmp_path, game_id)
+        assert events[-1]["type"] == "run.failed"
+        assert events[-1]["runId"] == run_id
+        assert "模型服务不可用" in events[-1]["error"]
+        assert not any(event["type"] == "run.finished" for event in events)
+        assert client.get(f"/api/games/{game_id}").json()["running"] is False
+
+        # 已写入的文件保留，失败后仍可通过预览试玩。
+        preview = client.get(f"/preview/{game_id}/")
+        assert preview.status_code == 200
+        assert "已写入的游戏" in preview.text
+
+        # 已完成的助手/工具步骤成对保留，用户消息保留。
+        messages = read_messages(tmp_path, game_id)
+        assert [m.content for m in messages if isinstance(m, HumanMessage)] == [
+            "第一轮：先写页面"
+        ]
+        assert any(
+            isinstance(message, ToolMessage) and message.tool_call_id == "call_write"
+            for message in messages
+        )
+        assert any(
+            isinstance(message, AIMessage)
+            and any(call["id"] == "call_write" for call in message.tool_calls)
+            for message in messages
+        )
+
+        # 失败后用户可立即继续，下一轮带上下文。
+        send_message(client, game_id, "第二轮：继续修改")
+        wait_until_idle(client, game_id)
+        assert len(models) == 2
+        next_run_input = models[1].seen[0]
+        assert [m.content for m in next_run_input if isinstance(m, HumanMessage)] == [
+            "第一轮：先写页面",
+            "第二轮：继续修改",
+        ]
+        assert any(
+            isinstance(message, ToolMessage) and message.tool_call_id == "call_write"
+            for message in next_run_input
+        )

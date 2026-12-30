@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import {
+  cancelRun,
   createGame,
   deleteGame,
   fetchGame,
@@ -70,14 +71,19 @@ export function Workbench({ onLoggedOut }: Props) {
     if (!selectedId || stream.gameId !== selectedId) return;
     let terminal = false;
     for (const event of stream.events) {
-      if (event.type !== "run.finished" && event.type !== "run.failed") continue;
+      if (
+        event.type !== "run.finished" &&
+        event.type !== "run.failed" &&
+        event.type !== "run.cancelled"
+      ) {
+        continue;
+      }
       const key = `${selectedId}:${event.seq}`;
       if (settledEventsRef.current.has(key)) continue;
       settledEventsRef.current.add(key);
       terminal = true;
-      if (event.type === "run.finished") {
-        setPreviewRevision((value) => value + 1);
-      }
+      // 正常结束、失败或停止都可能已经写入文件，刷新预览展示最新版本。
+      setPreviewRevision((value) => value + 1);
     }
     if (terminal) {
       setGames((previous) =>
@@ -193,6 +199,19 @@ export function Workbench({ onLoggedOut }: Props) {
     }
   }
 
+  async function handleCancel() {
+    if (!selectedId) throw new Error("请先选择游戏。");
+    setError(null);
+    try {
+      // 停止是协作式的：run.cancelled 事件到达后输入框恢复；不要在这里
+      // 抢先改状态，避免与新一轮运行的状态更新互相覆盖。
+      await cancelRun(selectedId);
+    } catch (err) {
+      setError(messageOf(err, "停止失败，请稍后重试。"));
+      throw err;
+    }
+  }
+
   const listProps = {
     games,
     selectedId,
@@ -247,6 +266,7 @@ export function Workbench({ onLoggedOut }: Props) {
             streamReady={streamReady}
             streamError={streamError}
             onSend={handleSend}
+            onCancel={handleCancel}
           />
         </section>
         <section className="panel preview-panel" aria-label="预览区">

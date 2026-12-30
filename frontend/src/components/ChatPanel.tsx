@@ -9,6 +9,7 @@ type Props = {
   streamReady: boolean;
   streamError: string | null;
   onSend: (content: string) => Promise<void>;
+  onCancel: () => Promise<void>;
 };
 
 type TimelineItem =
@@ -29,7 +30,8 @@ type TimelineItem =
       summaryLength: number;
     }
   | { key: string; kind: "final"; summary: string }
-  | { key: string; kind: "failure"; message: string };
+  | { key: string; kind: "failure"; message: string }
+  | { key: string; kind: "cancelled" };
 
 const TOOL_LABELS: Record<string, string> = {
   list_files: "查看文件列表",
@@ -115,6 +117,12 @@ function buildTimeline(events: TimelineEvent[]): TimelineItem[] {
           message: event.error ?? "运行失败。",
         });
         break;
+      case "run.cancelled":
+        items.push({
+          key: `cancelled-${event.seq}`,
+          kind: "cancelled",
+        });
+        break;
       default:
         break;
     }
@@ -176,9 +184,11 @@ export function ChatPanel({
   streamReady,
   streamError,
   onSend,
+  onCancel,
 }: Props) {
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const timelineRef = useRef<HTMLDivElement>(null);
   const items = useMemo(() => buildTimeline(events), [events]);
@@ -186,7 +196,12 @@ export function ChatPanel({
   useEffect(() => {
     setDraft("");
     setSendError(null);
+    setCancelling(false);
   }, [game?.id]);
+
+  useEffect(() => {
+    if (!running) setCancelling(false);
+  }, [running]);
 
   useEffect(() => {
     const node = timelineRef.current;
@@ -226,11 +241,29 @@ export function ChatPanel({
     void submit();
   }
 
+  async function stop() {
+    if (cancelling) return;
+    setCancelling(true);
+    setSendError(null);
+    try {
+      await onCancel();
+    } catch (error) {
+      setCancelling(false);
+      setSendError(
+        error instanceof Error && error.message
+          ? error.message
+          : "停止失败，请稍后重试。",
+      );
+    }
+  }
+
   let hint = "Enter 发送，Shift + Enter 换行";
   if (!game) {
     hint = "请先在左侧新建或选择一个游戏";
   } else if (running) {
-    hint = "正在生成中，本轮结束后可以继续发送";
+    hint = cancelling
+      ? "正在停止，当前工具步骤完成后会停下"
+      : "正在生成中，可以点击停止；结束后可以继续发送";
   } else if (streamError) {
     hint = streamError;
   } else if (!streamReady) {
@@ -242,9 +275,19 @@ export function ChatPanel({
       <header className="panel-heading">
         <h2>对话</h2>
         {running ? (
-          <span className="running-indicator" role="status">
-            生成中…
-          </span>
+          <>
+            <span className="running-indicator" role="status">
+              生成中…
+            </span>
+            <button
+              type="button"
+              className="stop-button"
+              disabled={cancelling}
+              onClick={() => void stop()}
+            >
+              {cancelling ? "正在停止…" : "停止"}
+            </button>
+          </>
         ) : null}
       </header>
 
@@ -332,6 +375,17 @@ export function ChatPanel({
                       <div className="error-card">
                         <span className="error-badge">生成失败</span>
                         <p className="error-text">{item.message}</p>
+                      </div>
+                    </li>
+                  );
+                case "cancelled":
+                  return (
+                    <li key={item.key} className="timeline-item">
+                      <div className="cancelled-card">
+                        <span className="cancelled-badge">已停止</span>
+                        <p className="cancelled-text">
+                          本轮已停止，已完成的步骤和文件都已保留，可以继续发送消息或直接试玩。
+                        </p>
                       </div>
                     </li>
                   );
