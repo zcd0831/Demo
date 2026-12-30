@@ -41,3 +41,50 @@ export async function logout(): Promise<void> {
     throw new Error(await errorMessage(response, "退出失败，请稍后重试"));
   }
 }
+
+/** 游戏元数据；running 表示当前是否有运行中的生成任务。 */
+export type Game = {
+  id: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  running: boolean;
+};
+
+async function readGame(response: Response, fallback: string): Promise<Game> {
+  if (!response.ok) throw new Error(await errorMessage(response, fallback));
+  return (await response.json()) as Game;
+}
+
+export async function fetchGames(): Promise<Game[]> {
+  const response = await fetch("/api/games", { credentials: "same-origin" });
+  if (!response.ok) throw new Error(await errorMessage(response, "无法加载游戏列表"));
+  const body = (await response.json()) as { games?: unknown };
+  return Array.isArray(body.games) ? (body.games as Game[]) : [];
+}
+
+export async function createGame(): Promise<Game> {
+  const response = await fetch("/api/games", {
+    method: "POST",
+    credentials: "same-origin",
+  });
+  return readGame(response, "新建游戏失败，请稍后重试");
+}
+
+export async function renameGame(id: string, title: string): Promise<Game> {
+  const response = await fetch(`/api/games/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ title }),
+    credentials: "same-origin",
+  });
+  return readGame(response, "改名失败，请稍后重试");
+}
+
+export async function deleteGame(id: string): Promise<void> {
+  const response = await fetch(`/api/games/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    credentials: "same-origin",
+  });
+  if (!response.ok) throw new Error(await errorMessage(response, "删除失败，请稍后重试"));
+}
