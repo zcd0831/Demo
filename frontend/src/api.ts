@@ -96,6 +96,25 @@ export async function fetchGame(id: string): Promise<Game> {
   return readGame(response, "无法获取游戏信息");
 }
 
+/** 按 seq 升序返回 seq 大于 afterSeq 的持久化事件，用于首屏回放。 */
+export async function fetchEvents(
+  gameId: string,
+  afterSeq = 0,
+): Promise<TimelineEvent[]> {
+  const response = await fetch(
+    `/api/games/${encodeURIComponent(gameId)}/events?afterSeq=${Math.max(0, Math.floor(afterSeq))}`,
+    { credentials: "same-origin" },
+  );
+  if (!response.ok) {
+    throw new Error(await errorMessage(response, "无法加载事件历史"));
+  }
+  const body = (await response.json()) as { events?: unknown };
+  if (!Array.isArray(body.events)) return [];
+  return (body.events as TimelineEvent[])
+    .filter((event) => event && typeof event.seq === "number")
+    .sort((left, right) => left.seq - right.seq);
+}
+
 /** 一次 run 的时间线事件；字段由后端事件协议定义。 */
 export type TimelineEvent = {
   seq: number;

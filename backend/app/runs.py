@@ -48,6 +48,11 @@ MESSAGES_FILENAME = "messages.json"
 MAX_TOOL_CALLS_PER_RUN = 50
 DEFAULT_RUN_TIMEOUT_SECONDS = 120.0
 
+# 终态事件：出现后这个 run 不再被视为进行中。
+TERMINAL_EVENT_TYPES = frozenset({"run.finished", "run.failed", "run.cancelled"})
+# 进程重启时给中断 run 补的失败说明。
+INTERRUPTED_RUN_ERROR = "服务重启导致本轮运行中断，本轮已标记为失败；可以继续发送消息。"
+
 # 工具工厂可注入：生产使用 build_tools，测试可包一层慢工具验证取消时机。
 ToolsFactory = Callable[[Path], tuple[list, dict]]
 
@@ -167,6 +172,51 @@ class RunManager:
         self._tools_factory = tools_factory or build_tools
         self._active: dict[str, _ActiveRun] = {}
         self._lock = threading.Lock()
+
+    def recover_interrupted_runs(self) -> None:
+        """进程启动时收尾上次被中断的 run。
+
+        运行态只在内存里；进程被杀后事件日志会停在某个 run.started 之后，
+        没有终态事件。这里补一条 run.failed 让时间线有明确结局，并丢弃
+        消息状态里缺少配对工具结果的 AIMessage，保证下一轮请求能被模型
+        接口接受。已完成的历史事件与消息保持不变。
+        """
+        for game in self._store.list():
+            try:
+                self._recover_game(game.id)
+            except OSError:
+                logger.exception("恢复游戏 %s 的中断 run 失败", game.id)
+
+    def _recover_game(self, game_id: str) -> None:
+        records = self._events.list_after(game_id, 0)
+        interrupted_run_id: str | None = None
+        for record in records:
+            kind = record.get("type")
+            run_id = record.get("runId")
+            if kind == "run.started" and isinstance(run_id, str):
+                interrupted_run_id = run_id
+            elif (
+                interrupted_run_id is not None
+                and kind in TERMINAL_EVENT_TYPES
+                and run_id == interrupted_run_id
+            ):
+                interrupted_run_id = None
+        if interrupted_run_id is None:
+            return
+
+        self._events.append(
+            game_id,
+            {
+                "type": "run.failed",
+                "runId": interrupted_run_id,
+                "error": INTERRUPTED_RUN_ERROR,
+            },
+        )
+        game_dir = self._store.directory(game_id)
+        messages = load_messages(game_dir)
+        sanitized = _sanitize_messages(messages)
+        if len(sanitized) != len(messages):
+            _write_messages(game_dir, sanitized)
 
     def is_running(self, game_id: str) -> bool:
         with self._lock:
@@ -653,6 +703,15 @@ def create_runs_router(
         runs.cancel(game_id)
         return Response(status_code=204)
 
+    @router.get("/{game_id}/events")
+    def list_events(
+        game_id: str,
+        after_seq: int = Query(default=0, alias="afterSeq", ge=0),
+    ) -> dict[str, Any]:
+        """返回 seq 大于 afterSeq 的持久化事件，按 seq 升序。"""
+        require_game(game_id)
+        return {"events": events.list_after(game_id, after_seq)}
+
     @router.get("/{game_id}/stream")
     async def stream_events(
         game_id: str,
@@ -661,11 +720,26 @@ def create_runs_router(
     ) -> StreamingResponse:
         require_game(game_id)
 
-        # 未指定 afterSeq 时只推送订阅之后的新事件；指定后先补发历史。
-        start_seq = after_seq if after_seq is not None else events.last_seq(game_id)
+        # afterSeq 与浏览器自动重连带的 Last-Event-ID 都表示“已收到的最后
+        # 序号”；两者同时出现时取更靠后的进度，避免重发旧事件。
+        replay_from = after_seq
+        last_event_id = request.headers.get("last-event-id")
+        if last_event_id is not None:
+            try:
+                header_seq = int(last_event_id.strip())
+            except ValueError:
+                header_seq = None
+            if header_seq is not None and header_seq >= 0:
+                replay_from = (
+                    header_seq if replay_from is None else max(replay_from, header_seq)
+                )
 
         async def event_stream():
-            last_seq = start_seq
+            # 未指定起点时只推送订阅之后的新事件；起点在开始推流时确定，
+            # 避免路由返回后、生成器启动前产生的事件被跳过。
+            last_seq = (
+                replay_from if replay_from is not None else events.last_seq(game_id)
+            )
             while True:
                 if await request.is_disconnected():
                     return
