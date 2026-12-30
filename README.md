@@ -1,0 +1,312 @@
+# 小游戏工坊 / Game Agent
+
+用中文描述一个网页小游戏，Agent 会直接在数据目录里写出 HTML / JS / CSS，工作过程通过 SSE 时间线实时展示；生成完成后立即在右侧沙箱 iframe 中试玩，还能继续用对话修改。
+
+当前版本是**单用户**应用：一个实例只接受一个口令用户使用，没有注册、多用户或角色权限。
+
+## 当前能力
+
+- **对话生成与修改**：在同一个游戏里持续发消息，Agent 用文件工具读写/编辑/删除多文件 HTML、JS、CSS（入口固定为 `index.html`，单游戏累计不超过 3MB）。
+- **工作过程时间线**：每个 run 产生带自增 `seq` 的事件，包括旁白、工具调用与结果、文件变更、上下文摘要、思考内容，以及 `run.finished` / `run.failed` / `run.cancelled` 终态卡片；刷新页面或 SSE 断线重连后可按 `afterSeq` / `Last-Event-ID` 回放和补发。
+- **沙箱预览**：右侧 iframe 使用 `sandbox="allow-scripts"`（不授予 `allow-same-origin`），游戏运行在 opaque origin 中，无法访问宿主页面、宿主存储或后端 API；预览响应带严格 CSP，游戏不能联网或引用外部资源。
+- **口令登录**：单口令登录，会话默认 7 天；除登录与登录状态查询外的 `/api/*` 都需要有效会话。
+- **文件系统持久化**：无数据库；游戏、消息状态与时间线事件都按游戏保存在数据目录中，重启后仍在。
+- **静态校验门禁**：结束前执行 `validate()`，检查入口、HTML 结构、外部资源引用，并用 `node --check` 检查 JS 语法；`finish` 只有在校验通过后才结束本轮。
+- **运行边界**：每轮最多 50 次工具调用、最长 120 秒；可随时停止。同一游戏同时只允许一个 run，不同游戏可并行。
+- **模型模式**：`LLM_MODE=openai` 通过 `ChatOpenAI` 调用 OpenAI 兼容接口；`LLM_MODE=fake` 使用脚本化假模型，无需 API key，适合演示和测试。
+
+## 前置条件
+
+| 工具 | 要求 | 用途 |
+| --- | --- | --- |
+| Python | 3.13.x（`backend/pyproject.toml` 限定 `>=3.13,<3.14`；本次验证 3.13.5） | 后端 |
+| [uv](https://docs.astral.sh/uv/) | 最新稳定版（本次验证 0.14.0） | 管理 Python 环境与依赖；`uv sync` 会创建 `backend/.venv` |
+| [Node.js](https://nodejs.org/) | **20.19+ 或 22.12+**（Vite 8 的要求；建议 22 / 24，本次验证 v24.22.1） | 前端构建，以及后端运行时用 `node --check` 校验 JS 语法 |
+| [pnpm](https://pnpm.io/installation) | 最新稳定版（本次验证 12.5.1） | 前端依赖与构建 |
+
+Node 不只是前端工具：后端 `validate()` 会在运行时调用 `node --check` 检查游戏脚本，因此**后端进程的 `PATH` 中必须有 `node`**。缺少 Node 时，含 JavaScript 的游戏校验会失败，Agent 通常无法通过 `finish`。`uv` 安装到 `~/.local/bin` 时 Makefile 会自动把它加入 `PATH`；手工执行 `uv` 命令前请确认它已在 `PATH` 中。
+
+如果本机没有 Python 3.13，可先用 `uv python install 3.13` 安装。
+
+## 安装依赖
+
+在仓库根目录执行：
+
+```bash
+make install
+```
+
+它会运行 `cd backend && uv sync` 和 `cd frontend && pnpm install --frozen-lockfile`。首次安装需要网络。`make dev`、`make test`、`make build` 也会先自动执行该步骤。
+
+## 环境变量
+
+所有变量都从**进程环境**读取，没有配置文件。必须显式设置 `GAME_AGENT_DATA_DIR` 与 `APP_PASSWORD`；在 `LLM_MODE=openai`（默认）时还必须提供 `OPENAI_BASE_URL`、`OPENAI_API_KEY` 与 `OPENAI_MODEL`。缺失或取值非法时，后端启动失败并打印缺少的变量名，不会以无保护状态启动。
+
+完整模板见 [`.env.example`](.env.example)，逐项说明如下：
+
+| 变量 | 是否必填 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `GAME_AGENT_DATA_DIR` | 始终必填 | 无 | 数据目录的绝对路径。**必须位于仓库之外**，并且对后端进程可写；目录不存在时自动创建。服务器上示例为 `/var/lib/game-agent`；本地开发请改成当前用户可写的位置，例如 `/home/you/game-agent-data`。 |
+| `APP_PASSWORD` | 始终必填 | 无 | 登录口令。请使用强口令；不存在其他用户或注册入口。 |
+| `LLM_MODE` | 可选 | `openai` | `openai` 或 `fake`，不区分大小写。 |
+| `OPENAI_BASE_URL` | `openai` 模式必填 | 无 | OpenAI 兼容接口地址，例如 `https://api.openai.com/v1` 或 `https://api.deepseek.com/v1`。 |
+| `OPENAI_API_KEY` | `openai` 模式必填 | 无 | 模型服务的 API key。不要提交到版本库。 |
+| `OPENAI_MODEL` | `openai` 模式必填 | 无 | 模型名，例如 `gpt-4o-mini`、`deepseek-chat`。 |
+| `OPENAI_TEMPERATURE` | 可选 | `0.3` | 采样温度，范围 0–2。 |
+| `OPENAI_MAX_TOKENS` | 可选 | `8192` | 单次模型回复的最大 token 数，正整数。 |
+| `GAME_AGENT_COOKIE_SECURE` | 可选 | `false` | 设为 `true` 时会话 cookie 带 `Secure`（HTTPS 部署应设置）。接受 `true`/`false`，也接受 `1`/`0`、`yes`/`no`、`on`/`off`。 |
+| `GAME_AGENT_SESSION_TTL_SECONDS` | 可选 | `604800`（7 天） | 会话有效期，正整数（秒）。 |
+
+会话 cookie 由服务端签发：`httpOnly`、`SameSite=Lax`、`Path=/`；默认 7 天。会话保存在内存中，进程重启后全部失效，需要重新登录。
+
+`LLM_MODE=fake` 时不访问外部模型，也不需要任何 `OPENAI_*` 配置（保留 `.env.example` 中的占位值即可，它们会被忽略）。fake 模式按固定脚本依次调用 `list_files`、`write_file`、`read_file`、`validate`、`finish`，生成一个“接星星”示例游戏。
+
+## 快速开始（fake 模式，无需 API key）
+
+1. 复制环境变量模板并编辑：
+
+   ```bash
+   cp .env.example .env
+   ```
+
+   至少修改以下三项：
+
+   ```dotenv
+   GAME_AGENT_DATA_DIR=/home/you/game-agent-data
+   APP_PASSWORD=请换成你自己的口令
+   LLM_MODE=fake
+   ```
+
+   `GAME_AGENT_DATA_DIR` 请使用**仓库之外**、当前用户可写的绝对路径。`.env` 已被 `.gitignore` 忽略，不要提交。
+
+2. 启动开发环境：
+
+   ```bash
+   make dev
+   ```
+
+   它会先安装依赖、校验配置，然后同时启动后端（`127.0.0.1:8000`）和前端 Vite（`127.0.0.1:5173`）。`scripts/dev.sh` 会自动读取仓库根目录的 `.env`。终端看到服务就绪后，打开 <http://127.0.0.1:5173>。
+
+3. 用 `APP_PASSWORD` 登录。
+
+4. 点击左侧 **＋ 新建游戏**，选中它。
+
+5. 在中间输入框发送一句中文需求，例如：
+
+   > 做一个接星星的小游戏，支持键盘和触屏。
+
+   fake 模式会走完整链路：时间线上出现旁白、工具调用与文件变更，最后出现本轮结束说明。它生成的是固定的“接星星”示例，不依赖输入的实际内容。
+
+6. 右侧预览会在本轮正常结束后自动刷新，可以直接试玩；也可以点击 **刷新** 或 **新窗口打开**。之后继续发送消息，验证“生成 → 修改 → 再试玩”的循环。
+
+7. 在终端按 `Ctrl+C` 同时停止前后端。
+
+> `make dev` 读取 `.env` 只是本地开发的便利。手工启动后端时不会自动读取 `.env`，需要按下文“手工部署”自行导出环境变量。
+>
+> 也可以先检查配置：`cd backend && uv run python -m app --check`（需当前 shell 已导出所需变量）。它只校验配置并创建所需目录，然后退出。
+
+## 接入真实模型
+
+1. 在 `.env` 中设置 `LLM_MODE=openai`，并填写 OpenAI 兼容接口：
+
+   ```dotenv
+   LLM_MODE=openai
+   OPENAI_BASE_URL=https://api.deepseek.com/v1
+   OPENAI_API_KEY=sk-替换成你的密钥
+   OPENAI_MODEL=deepseek-chat
+   ```
+
+   任何支持工具调用的 OpenAI 兼容 Chat Completions 接口都可以使用；换成其他服务时替换 `OPENAI_BASE_URL`、`OPENAI_API_KEY` 与 `OPENAI_MODEL` 即可。`OPENAI_TEMPERATURE`（默认 0.3）与 `OPENAI_MAX_TOKENS`（默认 8192）按需覆盖。
+
+2. 重新执行 `make dev`。缺少任一 `OPENAI_*` 必填项时启动会直接失败并给出提示。
+
+3. 密钥只放在 `.env` 或部署环境变量中。`.env` 不入库，也不要贴到 issue、聊天记录或日志里。
+
+**关于思考内容**：若模型返回思考/reasoning 字段，时间线会显示一个默认折叠的“思考”区。这是 best-effort 能力：不同 provider 返回思考内容的字段不同，`ChatOpenAI` 也只会保留标准字段；当前代码兼容 `additional_kwargs` / `response_metadata` 中的 `reasoning_content`、`reasoning`、`reasoning_text`、`thinking`，以及 `reasoning` / `thinking` 内容块，但某些端点可能完全不暴露思考内容。看不到思考不影响旁白、工具调用和游戏生成。请以 `.env` 配置的真实 provider 手工验证（自动化测试通过注入脚本化假模型验证接线，不访问外部模型）。
+
+模型鉴权失败、限流、超时、连接失败等会转成可读的 `run.failed`，不会让请求一直挂住；每轮仍受 50 次工具调用与 120 秒的限制。
+
+## 常用命令
+
+| 命令 | 作用 |
+| --- | --- |
+| `make install` | 安装后端（`uv sync`）与前端（`pnpm install --frozen-lockfile`）依赖。 |
+| `make dev` | 安装依赖后同时启动后端与前端开发服务器；退出时清理两个进程。 |
+| `make test` | 安装依赖后运行后端 `pytest` 与前端 `tsc --noEmit` 类型检查。 |
+| `make build` | 安装依赖后运行前端类型检查与 `vite build`，产物在 `frontend/dist/`。 |
+
+前端开发服务器把 `/api` 与 `/preview` 代理到 `http://127.0.0.1:8000`；部署时由同源反向代理接管。
+
+## 数据与持久化
+
+数据目录完全独立于仓库，启动时自动创建；结构如下：
+
+```text
+<GAME_AGENT_DATA_DIR>/
+└── games/
+    └── <gameId>/
+        ├── meta.json      # id、title、createdAt、updatedAt
+        ├── messages.json  # LangChain 消息状态（含上下文摘要）
+        ├── events.jsonl   # 追加式 UI 事件，逐行带 seq
+        ├── index.html     # 游戏入口（由 Agent 生成）
+        └── ...            # 其他 .html / .js / .css 游戏文件
+```
+
+- **无数据库**：全部状态以文件形式保存在上述目录。备份或迁移时，停止服务后拷贝整个数据目录即可。
+- **无版本历史**：没有快照、回滚或每轮归档；每轮成功写入直接覆盖当前文件。需要保留旧版本请在操作前自行备份数据目录。
+- **重启后数据保留，登录态失效**：游戏列表、消息与事件在服务重启后仍存在；由于会话在进程内存中，重启后需要重新登录。后端按单进程运行，请不要启用多个 worker 或多实例。
+- **中断 run 的收尾**：进程重启时，启动过程会给未到终态的 run 补一条 `run.failed`（“服务重启导致本轮运行中断……”），并清理消息状态中未配对的 tool call，保证下一轮请求仍能被模型接口接受。
+- **删除游戏即删除目录**：`DELETE /api/games/{id}`（界面上的“删除”并确认后）会移除 `games/{id}/` 整个目录，不可恢复；预览也随之 404。
+- **启动时重建列表**：服务启动扫描 `games/`；无法识别的目录会被跳过，不会让启动失败。
+- Agent 只能操作游戏目录内的 `.html` / `.js` / `.css` 文件；`meta.json`、`messages.json`、`events.jsonl` 对它不可见、不可写，预览也不会暴露这些内部文件。
+- `events.jsonl` 只追加、不裁剪；没有自动清理或日志压缩。
+
+## 手工部署
+
+仓库**不提供** Dockerfile、docker-compose、systemd 或 nginx 配置产物，下面只说明手工部署步骤；反向代理配置片段仅作示意，请按实际环境维护。
+
+### 1. 准备后端环境与变量
+
+数据目录放在仓库之外，并由运行服务的用户拥有：
+
+```bash
+sudo install -d -o gameagent -g gameagent /var/lib/game-agent
+```
+
+至少导出以下变量（生产环境建议由你的进程管理器注入，而不是依赖仓库里的 `.env`）：
+
+```bash
+export GAME_AGENT_DATA_DIR=/var/lib/game-agent
+export APP_PASSWORD='替换成强口令'
+export LLM_MODE=openai
+export OPENAI_BASE_URL=https://api.openai.com/v1
+export OPENAI_API_KEY='sk-...'
+export OPENAI_MODEL=gpt-4o-mini
+# 仅在 HTTPS 对外提供服务时设置：
+export GAME_AGENT_COOKIE_SECURE=true
+```
+
+如果本地想用仓库根目录的 `.env` 手工启动，可以用 `set -a; . ./.env; set +a` 加载后再启动。
+
+### 2. 启动后端
+
+```bash
+cd backend
+uv run python -m app
+```
+
+后端只监听 `127.0.0.1:8000`。请用进程管理器让它常驻，并由反向代理对外提供入口；不要直接暴露 8000 端口。首次部署前先执行 `make install`。
+
+### 3. 构建前端
+
+在仓库根目录：
+
+```bash
+make build
+```
+
+产物位于 `frontend/dist/`。它必须部署在站点**根路径**（Vite 的 `base` 为 `/`），并且与 `/api`、`/preview` 保持**同源**，因为前端请求使用相对路径、登录 cookie 也绑定在同源上。
+
+### 4. 同源托管 `dist/` 并反向代理
+
+用 Nginx、Caddy 或其他静态服务器托管 `frontend/dist/`，并把 `/api` 与 `/preview` 反向代理到 `http://127.0.0.1:8000`。Nginx 关键配置片段（TLS 证书、日志等请按实际环境补齐）：
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name game.example.com;
+
+    root /srv/game-agent/frontend/dist;
+    index index.html;
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+
+    location /api {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        # SSE 需要及时刷新，不能缓冲。
+        proxy_buffering off;
+        proxy_read_timeout 1h;
+    }
+
+    location /preview {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host $host;
+    }
+}
+```
+
+要点：
+
+- 不要剥离 `/preview` 响应中的 `Content-Security-Policy`、`X-Content-Type-Options` 头；它们负责沙箱预览的安全策略。
+- SSE 路径必须关闭代理缓冲并放宽读超时，否则时间线会出现整段延迟。
+- `/preview` 路由本身不要求登录（沙箱 iframe 的子资源请求不会携带会话 cookie），它依赖随机不可猜的 `gameId` 与目录约束来保护数据；因此不要直接暴露后端，也不要把 `/api` 或 `/preview` 指向其他不受控服务。
+- Caddy 可用 `reverse_proxy` 做同样的分流；请确认代理对 `text/event-stream` 关闭缓冲或即时刷新。
+
+### 5. HTTPS 与会话 cookie
+
+通过 HTTPS 访问时，将会话 cookie 设为 `Secure`：设置 `GAME_AGENT_COOKIE_SECURE=true`（推荐），或由反向代理转发 `X-Forwarded-Proto: https` 让服务自动识别。设置 `true` 后如果仍用纯 HTTP 登录，浏览器不会回传 cookie，表现为登录后立刻又回到登录页。
+
+### 6. 上线前验证
+
+1. 打开对外地址，用 `APP_PASSWORD` 登录。
+2. 新建游戏，发送一句话，观察时间线（旁白、工具调用、文件变更）是否实时出现。
+3. 本轮正常结束后，右侧预览能直接试玩；点击“新窗口打开”也能加载。
+4. 检查未登录访问 `/api/games` 返回 401，登录后正常；`/api/auth/status` 可匿名查询。
+5. 如果用真实模型，确认所选 provider 支持工具调用；模型配置错误会以 `run.failed` 显示。
+
+## 已知边界与限制
+
+- **单用户**：只有口令登录，没有注册、多用户、角色权限、SSO 或其他认证方式。
+- **无版本历史**：没有游戏快照、回滚与每轮版本对比；同一游戏不支持并发编辑（同一时间只能有一个 run），不同游戏可以并行。
+- **无模型自动标题**：新游戏默认标题“未命名游戏”，需要手动改名；没有自动分类或标签。
+- **仅 HTML / JS / CSS 文本产物**：不支持图片、音频等二进制素材，也不支持外部 CDN 或远程资源；游戏不能联网。
+- **不做无头浏览器运行时校验**：`validate()` 只做静态检查（入口、HTML 结构、外部引用、`node --check` 语法检查），不执行游戏，也不保证自动修复运行期逻辑错误。
+- **Agent 权限受限**：没有 shell、包安装或联网能力，只能通过受限的文件工具操作当前游戏目录。
+- **重启不恢复进行中的 run**：服务重启后会把被中断的 run 补记为失败；登录态同样不会恢复。已完成的文件、消息和事件保留。
+- **无浏览器 E2E 测试**：前端只做类型检查与构建；前后端链路的自动化测试止于后端 HTTP/SSE API。
+- **无自动清理**：不自动清理数据目录，也不压缩事件日志。
+- **不提供部署产物**：仓库不包含 Dockerfile、docker-compose、systemd、nginx 配置或自动部署脚本，只有本文的手工部署说明。
+- **无游戏市场能力**：没有分享、排行榜、协作、评论、审核或模型自动分类等功能。
+
+## 开发与测试
+
+- 唯一的自动化测试 seam 是**后端 HTTP/SSE API**。`backend/tests/` 通过 ASGI 进程内接口驱动 FastAPI 应用，并在模型接入点注入按场景脚本化的假模型（与 `LLM_MODE=fake` 使用同一替换点）；测试使用临时数据目录和固定口令，不访问外部模型。
+- 前端只跑 `pnpm typecheck` 与 `make build`，不设前端测试 seam，也不做浏览器 E2E。
+- `make test` 运行后端 `pytest` 与前端类型检查；`make build` 验证生产构建。
+- 人工验证完整链路请用 `LLM_MODE=fake`：登录、新建、发消息、观察时间线、预览、停止/继续，全程不需要 API key。
+- `.env` 已在 `.gitignore` 中；数据目录必须位于仓库外，且没有为它设置忽略规则。不要把密钥、数据目录或构建产物提交到版本库。
+
+## 目录结构
+
+```text
+.
+├── backend/
+│   ├── app/            # FastAPI 应用、Agent 接入点、文件工具、校验、事件与运行管理
+│   └── tests/          # HTTP/SSE API 测试
+├── frontend/
+│   ├── src/            # React + TypeScript 工作台
+│   └── vite.config.ts  # 开发时代理 /api 与 /preview
+├── scripts/dev.sh      # make dev 的启动脚本，读取 .env 并同时启动前后端
+├── Makefile
+├── .env.example        # 环境变量模板
+└── README.md
+```
+
+## 常见问题
+
+**启动时报缺少必需的环境变量。** 检查 `.env`（`make dev` 会读取）或当前 shell 是否导出了 `GAME_AGENT_DATA_DIR`、`APP_PASSWORD`；`LLM_MODE=openai` 时还需要 `OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_MODEL`。只想先跑通链路可设置 `LLM_MODE=fake`。也可以用 `cd backend && uv run python -m app --check` 先检查。
+
+**登录成功但刷新后又回到登录页。** 若把 `GAME_AGENT_COOKIE_SECURE` 设为 `true`，确认实际是用 HTTPS 访问（纯 HTTP 下浏览器不会回传 Secure cookie）；同时确认反向代理原样转发 `Set-Cookie`。服务重启后内存会话清空，也需要重新登录。
+
+**校验一直报找不到 Node。** 后端进程的 `PATH` 中没有 `node`。安装 Node（20.19+ 或 22.12+）并确保启动后端的环境能看到它；`node --check` 是校验的一部分，缺少 Node 时含 JavaScript 的校验会失败，通常无法通过 `finish`。
+
+**为什么没有看到思考内容？** 思考区是 best-effort：取决于 provider 是否返回、以什么字段返回，以及 `ChatOpenAI` 是否保留。看不到不影响旁白与工具过程。
+
+**预览空白或资源 404。** 确认本轮已正常结束（`run.finished`）且 `index.html` 存在；游戏内资源必须用相对路径引用，且只能是 `.html` / `.js` / `.css` 游戏文件。修复后点击“刷新”或再发一条消息。
+
+**端口被占用。** 开发服务器固定使用 `127.0.0.1:8000` 与 `127.0.0.1:5173`（Vite 开了 `strictPort`），请先结束占用这些端口的旧进程。
