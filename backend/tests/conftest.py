@@ -26,15 +26,24 @@ def make_client(tmp_path: Path) -> Callable[..., Any]:
     """按需构造应用；overrides 覆盖 Settings 字段（如 session_ttl_seconds）。"""
 
     @contextmanager
-    def _make_client(model_factory: Any = None, **overrides: Any) -> Iterator[TestClient]:
+    def _make_client(
+        model_factory: Any = None,
+        *,
+        tools_factory: Any = None,
+        run_timeout_seconds: float | None = None,
+        **overrides: Any,
+    ) -> Iterator[TestClient]:
         params: dict[str, Any] = {
             "data_dir": tmp_path / "data",
             "app_password": TEST_PASSWORD,
         }
         params.update(overrides)
-        with TestClient(
-            create_app(Settings(**params), model_factory=model_factory)
-        ) as client:
+        app_kwargs: dict[str, Any] = {"model_factory": model_factory}
+        if tools_factory is not None:
+            app_kwargs["tools_factory"] = tools_factory
+        if run_timeout_seconds is not None:
+            app_kwargs["run_timeout_seconds"] = run_timeout_seconds
+        with TestClient(create_app(Settings(**params), **app_kwargs)) as client:
             yield client
 
     return _make_client

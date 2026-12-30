@@ -9,13 +9,16 @@ import secrets
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from contextlib import suppress
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from langchain.agents import create_agent
+from langchain.agents.middleware import ToolCallLimitMiddleware
+from langchain.agents.middleware.tool_call_limit import ToolCallLimitExceededError
 from langchain_core.messages import (
     AIMessage,
     AIMessageChunk,
@@ -34,11 +37,21 @@ logger = logging.getLogger(__name__)
 
 MESSAGES_FILENAME = "messages.json"
 
+# 每个 run 的硬边界：工具调用次数与总时长。
+MAX_TOOL_CALLS_PER_RUN = 50
+DEFAULT_RUN_TIMEOUT_SECONDS = 120.0
+
+# 工具工厂可注入：生产使用 build_tools，测试可包一层慢工具验证取消时机。
+ToolsFactory = Callable[[Path], tuple[list, dict]]
+
 
 @dataclass(slots=True)
 class _ActiveRun:
     run_id: str
     game_id: str
+    cancel_event: threading.Event = field(default_factory=threading.Event)
+    loop: asyncio.AbstractEventLoop | None = None
+    cancel_waiter: asyncio.Event | None = None
 
 
 class RunConflict(RuntimeError):
@@ -97,6 +110,46 @@ def _last_assistant_text(messages: list) -> str:
     return ""
 
 
+def _sanitize_messages(messages: list) -> list:
+    """丢弃最后一条缺少配对 ToolMessage 的 AIMessage，避免下一轮请求被 400 拒绝。
+
+    正常步骤的状态总是成对的；停止/失败发生在模型步骤中途时，最后一条
+    AIMessage 可能带着尚未执行的 tool_calls。此时整条 AIMessage 与它已经
+    产生的孤儿 ToolMessage 一并丢弃，其余已完成步骤保留。
+    """
+    last_ai_index: int | None = None
+    for index in range(len(messages) - 1, -1, -1):
+        if isinstance(messages[index], AIMessage):
+            last_ai_index = index
+            break
+    if last_ai_index is None:
+        return messages
+    last_ai = messages[last_ai_index]
+    call_ids = {
+        call.get("id")
+        for call in last_ai.tool_calls
+        if isinstance(call.get("id"), str) and call.get("id")
+    }
+    if not call_ids:
+        return messages
+    answered_ids = {
+        message.tool_call_id
+        for message in messages[last_ai_index + 1 :]
+        if isinstance(message, ToolMessage)
+    }
+    if call_ids.issubset(answered_ids):
+        return messages
+    return [
+        message
+        for index, message in enumerate(messages)
+        if index != last_ai_index
+        and not (
+            isinstance(message, ToolMessage)
+            and message.tool_call_id in call_ids
+        )
+    ]
+
+
 class RunManager:
     """维护运行中的 run，并在独立线程里驱动 LangChain Agent。"""
 
@@ -105,16 +158,38 @@ class RunManager:
         store: GameStore,
         events: EventLog,
         model_factory: MessageFactory,
+        *,
+        run_timeout_seconds: float = DEFAULT_RUN_TIMEOUT_SECONDS,
+        tools_factory: ToolsFactory | None = None,
     ) -> None:
         self._store = store
         self._events = events
         self._model_factory = model_factory
+        self._run_timeout_seconds = run_timeout_seconds
+        self._tools_factory = tools_factory or build_tools
         self._active: dict[str, _ActiveRun] = {}
         self._lock = threading.Lock()
 
     def is_running(self, game_id: str) -> bool:
         with self._lock:
             return game_id in self._active
+
+    def cancel(self, game_id: str) -> bool:
+        """请求停止当前 run；由 run 自己的 asyncio 循环协作式处理。"""
+        with self._lock:
+            active = self._active.get(game_id)
+            if active is None:
+                return False
+            active.cancel_event.set()
+            loop = active.loop
+            waiter = active.cancel_waiter
+        if loop is not None and waiter is not None:
+            try:
+                loop.call_soon_threadsafe(waiter.set)
+            except RuntimeError:
+                # 事件循环已关闭，run 正在收尾；停止标志仍然有效。
+                pass
+        return True
 
     def start_run(self, game_id: str, content: str) -> str:
         """启动一次 run；重复发送抛出 RunConflict。"""
@@ -142,6 +217,22 @@ class RunManager:
             thread.start()
         return run_id
 
+    def _complete_active(
+        self,
+        game_id: str,
+        run_id: str,
+        event: dict[str, Any],
+    ) -> None:
+        """在同一把锁里移除 active 并追加终态事件。
+
+        这样前端一看到终态事件，后端就已经允许同一个游戏立即开始下一轮。
+        """
+        with self._lock:
+            active = self._active.get(game_id)
+            if active is not None and active.run_id == run_id:
+                self._active.pop(game_id, None)
+            self._events.append(game_id, event)
+
     def _run_thread(
         self,
         game_id: str,
@@ -154,8 +245,9 @@ class RunManager:
         except Exception as exc:  # noqa: BLE001 - 运行失败需要落成事件而不是静默消失
             logger.exception("游戏 %s 的 run %s 失败", game_id, run_id)
             try:
-                self._events.append(
+                self._complete_active(
                     game_id,
+                    run_id,
                     {
                         "type": "run.failed",
                         "runId": run_id,
@@ -177,31 +269,159 @@ class RunManager:
         game_dir: Path,
         messages: list,
     ) -> None:
-        tools, tool_state = build_tools(game_dir)
+        tools, tool_state = self._tools_factory(game_dir)
         agent = create_agent(
             model=self._model_factory(),
             tools=tools,
             system_prompt=SYSTEM_PROMPT,
+            middleware=[
+                ToolCallLimitMiddleware(
+                    run_limit=MAX_TOOL_CALLS_PER_RUN,
+                    exit_behavior="error",
+                )
+            ],
         )
 
-        latest_messages = messages
+        # 把取消信号接到当前线程的事件循环上：其他线程只能设置 threading.Event，
+        # 这里登记 asyncio.Event，供流循环在等待下一个事件时被唤醒。
+        loop = asyncio.get_running_loop()
+        cancel_waiter = asyncio.Event()
+        with self._lock:
+            active = self._active.get(game_id)
+            if active is not None and active.run_id == run_id:
+                active.loop = loop
+                active.cancel_waiter = cancel_waiter
+                if active.cancel_event.is_set():
+                    cancel_waiter.set()
+
+        state: dict[str, Any] = {"messages": messages}
+        outcome = "finished"
+        error: str | None = None
+        try:
+            async with asyncio.timeout(self._run_timeout_seconds):
+                outcome = await self._consume_stream(
+                    game_id,
+                    run_id,
+                    game_dir,
+                    agent,
+                    messages,
+                    tool_state,
+                    cancel_waiter,
+                    state,
+                )
+        except TimeoutError:
+            outcome = "failed"
+            error = f"运行超时（超过 {self._run_timeout_seconds:g} 秒），本轮已停止。"
+        except ToolCallLimitExceededError:
+            outcome = "failed"
+            error = f"本轮工具调用超过 {MAX_TOOL_CALLS_PER_RUN} 次上限，已停止。"
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 模型或工具异常要落成可读失败
+            logger.exception("游戏 %s 的 run %s 失败", game_id, run_id)
+            outcome = "failed"
+            error = f"运行失败：{exc}"
+
+        # 停止/失败时可能停在模型步骤中途：把不完整的 AIMessage 丢掉再落盘。
+        final_messages = _sanitize_messages(state["messages"])
+        _write_messages(game_dir, final_messages)
+
+        if outcome == "finished":
+            summary = tool_state["finish_summary"] or _last_assistant_text(final_messages)
+            event = {
+                "type": "run.finished",
+                "runId": run_id,
+                "summary": summary or "本轮已完成。",
+            }
+        elif outcome == "cancelled":
+            event = {"type": "run.cancelled", "runId": run_id}
+        else:
+            event = {
+                "type": "run.failed",
+                "runId": run_id,
+                "error": error or "运行失败。",
+            }
+        self._complete_active(game_id, run_id, event)
+
+    async def _consume_stream(
+        self,
+        game_id: str,
+        run_id: str,
+        game_dir: Path,
+        agent: Any,
+        messages: list,
+        tool_state: dict[str, Any],
+        cancel_waiter: asyncio.Event,
+        state: dict[str, Any],
+    ) -> str:
         started_calls: dict[str, tuple[str, dict[str, Any], float]] = {}
         started_call_ids: set[str] = set()
-        stop_requested = False
+        # 模型已经发出 tool_calls、工具步骤尚未整体完成时为 True。
+        in_tool_step = False
+        # 工具步骤完成后在等 values 更新，此时不能因为取消而丢掉已完成的工具结果。
+        awaiting_tool_values = False
+        # 已收到 finish 或取消，等 values 把完整步骤写回后就停。
+        stopping_after_tool_step = False
+        finish_requested = False
+        outcome = "finished"
 
         stream = agent.astream(
             {"messages": messages},
             stream_mode=["messages", "updates", "values"],
             version="v2",
         )
+        iterator = stream.__aiter__()
+        pending: asyncio.Task | None = None
         try:
-            async for item in stream:
+            while True:
+                if pending is None:
+                    pending = asyncio.create_task(iterator.__anext__())
+                waiters: set[asyncio.Task] = {pending}
+                cancel_task: asyncio.Task | None = None
+                if not cancel_waiter.is_set():
+                    cancel_task = asyncio.create_task(cancel_waiter.wait())
+                    waiters.add(cancel_task)
+                done, _ = await asyncio.wait(
+                    waiters, return_when=asyncio.FIRST_COMPLETED
+                )
+
+                cancel_triggered = False
+                if cancel_task is not None:
+                    cancel_task.cancel()
+                    cancel_triggered = cancel_task in done
+                if (
+                    cancel_triggered
+                    and not in_tool_step
+                    and not awaiting_tool_values
+                    and not stopping_after_tool_step
+                ):
+                    # 正在模型流式输出：立即取消本次模型调用，未完成的助手消息丢弃。
+                    pending.cancel()
+                    outcome = "cancelled"
+                    break
+
+                if pending not in done:
+                    continue
+                try:
+                    item = pending.result()
+                except StopAsyncIteration:
+                    pending = None
+                    break
+                except BaseException:
+                    pending = None
+                    raise
+                pending = None
+
                 kind = item["type"]
                 data = item["data"]
 
                 if kind == "messages":
                     message, metadata = data
-                    node = metadata.get("langgraph_node") if isinstance(metadata, dict) else None
+                    node = (
+                        metadata.get("langgraph_node")
+                        if isinstance(metadata, dict)
+                        else None
+                    )
                     if node != "model":
                         continue
                     if not isinstance(message, (AIMessage, AIMessageChunk)):
@@ -220,10 +440,23 @@ class RunManager:
                             continue
                         for message in update.get("messages", []):
                             if node == "model" and isinstance(message, AIMessage):
-                                for call in message.tool_calls:
+                                if message.tool_calls:
+                                    in_tool_step = True
+                                new_calls = [
+                                    call
+                                    for call in message.tool_calls
+                                    if (call.get("id") or "")
+                                    and call.get("id") not in started_call_ids
+                                ]
+                                if (
+                                    len(started_call_ids) + len(new_calls)
+                                    > MAX_TOOL_CALLS_PER_RUN
+                                ):
+                                    # 这一批会被 ToolCallLimitMiddleware 拦下并
+                                    # 使 run 失败，不能把未执行的调用记为已开始。
+                                    continue
+                                for call in new_calls:
                                     call_id = call.get("id") or ""
-                                    if not call_id or call_id in started_call_ids:
-                                        continue
                                     started_call_ids.add(call_id)
                                     name = call.get("name") or ""
                                     args = call.get("args")
@@ -285,29 +518,32 @@ class RunManager:
                                             },
                                         )
                                 if name == "finish" and ok and tool_state["finish_summary"]:
-                                    stop_requested = True
+                                    finish_requested = True
+                        if node == "tools":
+                            in_tool_step = False
+                            awaiting_tool_values = True
+                            if finish_requested or cancel_waiter.is_set():
+                                stopping_after_tool_step = True
                     continue
 
                 if kind == "values":
                     candidate = data.get("messages")
                     if isinstance(candidate, list):
-                        latest_messages = candidate
-                        _write_messages(game_dir, latest_messages)
-                    if stop_requested and tool_state["finish_summary"]:
+                        state["messages"] = candidate
+                        _write_messages(game_dir, candidate)
+                    awaiting_tool_values = False
+                    if stopping_after_tool_step:
+                        outcome = "finished" if finish_requested else "cancelled"
                         break
+                    continue
         finally:
-            await stream.aclose()
-
-        _write_messages(game_dir, latest_messages)
-        summary = tool_state["finish_summary"] or _last_assistant_text(latest_messages)
-        self._events.append(
-            game_id,
-            {
-                "type": "run.finished",
-                "runId": run_id,
-                "summary": summary or "本轮已完成。",
-            },
-        )
+            if pending is not None:
+                pending.cancel()
+                with suppress(Exception, asyncio.CancelledError):
+                    await pending
+            with suppress(Exception, asyncio.CancelledError):
+                await stream.aclose()
+        return outcome
 
 
 class MessagePayload(BaseModel):
@@ -348,6 +584,13 @@ def create_runs_router(
                 detail="该游戏正在生成中，请等待本轮结束再发送。",
             ) from exc
         return {"runId": run_id}
+
+    @router.post("/{game_id}/cancel", status_code=204)
+    def cancel_run(game_id: str) -> Response:
+        require_game(game_id)
+        # 幂等：run 可能刚好已经结束，停止请求视为成功。
+        runs.cancel(game_id)
+        return Response(status_code=204)
 
     @router.get("/{game_id}/stream")
     async def stream_events(
