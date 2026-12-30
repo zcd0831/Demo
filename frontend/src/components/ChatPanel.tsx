@@ -22,6 +22,8 @@ type TimelineItem =
       name: string;
       args: unknown;
       finished?: TimelineEvent;
+      /** 所在 run 已结束（失败/取消/重启中断）但缺少工具结果。 */
+      interrupted?: boolean;
     }
   | { key: string; kind: "file"; path: string; summary: string }
   | {
@@ -45,9 +47,18 @@ const TOOL_LABELS: Record<string, string> = {
 
 function buildTimeline(events: TimelineEvent[]): TimelineItem[] {
   const finishedByCall = new Map<string, TimelineEvent>();
+  const terminalRuns = new Set<string>();
   for (const event of events) {
     if (event.type === "tool.finished" && event.callId) {
       finishedByCall.set(`${event.runId ?? ""}:${event.callId}`, event);
+    }
+    if (
+      (event.type === "run.finished" ||
+        event.type === "run.failed" ||
+        event.type === "run.cancelled") &&
+      event.runId
+    ) {
+      terminalRuns.add(event.runId);
     }
   }
 
@@ -93,16 +104,21 @@ function buildTimeline(events: TimelineEvent[]): TimelineItem[] {
         }
         break;
       }
-      case "tool.started":
+      case "tool.started": {
         if (!event.callId) break;
+        const finished = finishedByCall.get(`${event.runId ?? ""}:${event.callId}`);
         items.push({
           key: `tool-${event.seq}`,
           kind: "tool",
           name: event.name ?? "工具",
           args: event.args,
-          finished: finishedByCall.get(`${event.runId ?? ""}:${event.callId}`),
+          finished,
+          // 重启/异常中断时工具结果可能没来得及落盘；run 已终态就不应再显示“执行中”。
+          interrupted:
+            !finished && Boolean(event.runId && terminalRuns.has(event.runId)),
         });
         break;
+      }
       case "file.changed":
         if (!event.path) break;
         items.push({
@@ -159,7 +175,13 @@ function formatArgs(args: unknown): string {
 function ToolCard({ item }: { item: Extract<TimelineItem, { kind: "tool" }> }) {
   const finished = item.finished;
   const failed = finished?.ok === false;
-  const status = !finished ? "执行中…" : failed ? "失败" : "完成";
+  const status = finished
+    ? failed
+      ? "失败"
+      : "完成"
+    : item.interrupted
+      ? "已中断"
+      : "执行中…";
   const duration =
     finished && typeof finished.durationMs === "number"
       ? ` · ${finished.durationMs} ms`

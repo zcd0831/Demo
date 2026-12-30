@@ -23,6 +23,30 @@ type Props = {
 
 const EMPTY_EVENTS: TimelineEvent[] = [];
 
+// 记住上次选中的游戏，刷新页面或重新登录后恢复；游戏运行在沙箱 iframe 中，
+// 无法读写宿主存储，不违反预览隔离约定。
+const SELECTED_GAME_KEY = "game-agent:selected-game";
+
+function readStoredSelection(): string | null {
+  try {
+    return window.localStorage.getItem(SELECTED_GAME_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function storeSelection(gameId: string | null): void {
+  try {
+    if (gameId) {
+      window.localStorage.setItem(SELECTED_GAME_KEY, gameId);
+    } else {
+      window.localStorage.removeItem(SELECTED_GAME_KEY);
+    }
+  } catch {
+    // 隐私模式或禁用存储时忽略：只是少一次恢复，不影响当前操作。
+  }
+}
+
 function messageOf(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
 }
@@ -37,6 +61,7 @@ export function Workbench({ onLoggedOut }: Props) {
   const [previewRevision, setPreviewRevision] = useState(0);
   const mobileGamesRef = useRef<HTMLDetailsElement>(null);
   const settledEventsRef = useRef<Set<string>>(new Set());
+  const storedSelectionRef = useRef<string | null>(readStoredSelection());
 
   const stream = useGameStream(selectedId);
   const streamMatches = stream.gameId === selectedId;
@@ -54,7 +79,17 @@ export function Workbench({ onLoggedOut }: Props) {
       .then((loaded) => {
         if (cancelled) return;
         setGames(loaded);
-        setSelectedId((current) => current ?? loaded[0]?.id ?? null);
+        // 恢复上次选中的游戏；它已被删除时退回列表第一个。
+        setSelectedId((current) => {
+          if (current && loaded.some((game) => game.id === current)) {
+            return current;
+          }
+          const stored = storedSelectionRef.current;
+          if (stored && loaded.some((game) => game.id === stored)) {
+            return stored;
+          }
+          return loaded[0]?.id ?? null;
+        });
       })
       .catch((err: unknown) => {
         if (!cancelled) setError(messageOf(err, "无法加载游戏列表。"));
@@ -68,30 +103,54 @@ export function Workbench({ onLoggedOut }: Props) {
   }, []);
 
   useEffect(() => {
+    if (!selectedId) return;
+    storedSelectionRef.current = selectedId;
+    storeSelection(selectedId);
+  }, [selectedId]);
+
+  // 时间线加载完成或 SSE 重连成功后，向后端确认一次 running，
+  // 校正断线/重启期间变化的运行状态。
+  useEffect(() => {
+    if (!selectedId || !streamReady) return;
+    let cancelled = false;
+    fetchGame(selectedId)
+      .then((updated) => {
+        if (cancelled) return;
+        setGames((previous) =>
+          previous.map((game) => (game.id === selectedId ? updated : game)),
+        );
+      })
+      .catch(() => {
+        // 拿不到详情时保留列表里的状态，不打断当前操作。
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedId, streamReady]);
+
+  useEffect(() => {
     if (!selectedId || stream.gameId !== selectedId) return;
-    let terminal = false;
-    for (const event of stream.events) {
-      if (
-        event.type !== "run.finished" &&
-        event.type !== "run.failed" &&
-        event.type !== "run.cancelled"
-      ) {
-        continue;
-      }
-      const key = `${selectedId}:${event.seq}`;
-      if (settledEventsRef.current.has(key)) continue;
-      settledEventsRef.current.add(key);
-      terminal = true;
-      // 正常结束、失败或停止都可能已经写入文件，刷新预览展示最新版本。
-      setPreviewRevision((value) => value + 1);
+    const latest = stream.events[stream.events.length - 1];
+    if (!latest) return;
+    if (
+      latest.type !== "run.finished" &&
+      latest.type !== "run.failed" &&
+      latest.type !== "run.cancelled"
+    ) {
+      return;
     }
-    if (terminal) {
-      setGames((previous) =>
-        previous.map((game) =>
-          game.id === selectedId ? { ...game, running: false } : game,
-        ),
-      );
-    }
+    const key = `${selectedId}:${latest.seq}`;
+    if (settledEventsRef.current.has(key)) return;
+    settledEventsRef.current.add(key);
+    // 只有时间线末尾的终态事件才代表当前这轮结束；历史里更早的终态事件
+    // 不代表现在没有 run 在运行。正常结束、失败或停止都可能写入文件，
+    // 刷新预览展示最新版本。
+    setPreviewRevision((value) => value + 1);
+    setGames((previous) =>
+      previous.map((game) =>
+        game.id === selectedId ? { ...game, running: false } : game,
+      ),
+    );
   }, [stream.events, stream.gameId, selectedId]);
 
   function closeMobileGames() {
@@ -130,16 +189,6 @@ export function Workbench({ onLoggedOut }: Props) {
   function handleSelect(id: string) {
     setSelectedId(id);
     closeMobileGames();
-    // 列表里的 running 可能是加载时的旧值；切到某个游戏时取一次真实状态。
-    fetchGame(id)
-      .then((updated) => {
-        setGames((previous) =>
-          previous.map((game) => (game.id === id ? updated : game)),
-        );
-      })
-      .catch(() => {
-        // 拿不到详情时保留列表里的状态，不打断当前操作。
-      });
   }
 
   async function handleRename(id: string, title: string) {

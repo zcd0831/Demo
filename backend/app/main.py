@@ -38,6 +38,8 @@ def create_app(
         run_timeout_seconds=run_timeout_seconds,
         tools_factory=tools_factory,
     )
+    # 启动时收尾上次进程被杀时停在半途的 run：补失败终态并清理未配对工具调用。
+    runs.recover_interrupted_runs()
     app.state.games = store
     app.state.events = events
     app.state.runs = runs
