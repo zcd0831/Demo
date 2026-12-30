@@ -924,8 +924,9 @@ button:disabled {
 
 .file-badge,
 .final-badge,
-.error-badge,
-.cancelled-badge {
+.summary-badge,
+.cancelled-badge,
+.error-badge {
   flex: 0 0 auto;
   padding: 1px 7px;
   border-radius: 999px;
@@ -949,6 +950,26 @@ button:disabled {
 }
 
 .file-summary {
+  margin-top: 5px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.65;
+  word-break: break-word;
+}
+
+.summary-card {
+  padding: 9px 12px;
+  border: 1px dashed var(--line);
+  border-radius: 12px;
+  background: #f5f0e4;
+}
+
+.summary-badge {
+  background: #e8dfc9;
+  color: var(--muted);
+}
+
+.summary-text {
   margin-top: 5px;
   color: var(--muted);
   font-size: 12px;

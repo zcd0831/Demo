@@ -17,19 +17,26 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
 from langchain.agents import create_agent
-from langchain.agents.middleware import ToolCallLimitMiddleware
+from langchain.agents.middleware import SummarizationMiddleware, ToolCallLimitMiddleware
 from langchain.agents.middleware.tool_call_limit import ToolCallLimitExceededError
 from langchain_core.messages import (
     AIMessage,
     AIMessageChunk,
     HumanMessage,
+    RemoveMessage,
     ToolMessage,
     messages_from_dict,
     messages_to_dict,
 )
 from pydantic import BaseModel, field_validator
 
-from .agent import SYSTEM_PROMPT, MessageFactory, build_tools
+from .agent import (
+    FILE_CHANGE_TOOLS,
+    SYSTEM_PROMPT,
+    TOOL_ERROR_PREFIX,
+    MessageFactory,
+    build_tools,
+)
 from .events import EventLog
 from .games import GameNotFound, GameStore
 
@@ -262,6 +269,38 @@ class RunManager:
                 if active is not None and active.run_id == run_id:
                     self._active.pop(game_id, None)
 
+    def _emit_summarized(
+        self,
+        game_id: str,
+        run_id: str,
+        update_messages: list,
+        previous_count: int,
+    ) -> None:
+        """摘要中间件更新状态时发出 context.summarized 事件。"""
+        summary_message = next(
+            (
+                message
+                for message in update_messages
+                if isinstance(message, HumanMessage)
+                and message.additional_kwargs.get("lc_source") == "summarization"
+            ),
+            None,
+        )
+        if summary_message is None:
+            return
+        preserved_count = sum(
+            1 for message in update_messages if not isinstance(message, RemoveMessage)
+        ) - 1  # 保留的消息里去掉摘要消息自身
+        self._events.append(
+            game_id,
+            {
+                "type": "context.summarized",
+                "runId": run_id,
+                "compressedMessages": max(0, previous_count - preserved_count),
+                "summaryLength": len(_content_text(summary_message.content)),
+            },
+        )
+
     async def _execute_run(
         self,
         game_id: str,
@@ -270,15 +309,22 @@ class RunManager:
         messages: list,
     ) -> None:
         tools, tool_state = self._tools_factory(game_dir)
+        model = self._model_factory()
         agent = create_agent(
-            model=self._model_factory(),
+            model=model,
             tools=tools,
             system_prompt=SYSTEM_PROMPT,
+            # 长对话自动把旧消息压缩成摘要，保留最近 20 条；摘要复用同一个模型实例。
             middleware=[
+                SummarizationMiddleware(
+                    model=model,
+                    trigger=("tokens", 20000),
+                    keep=("messages", 20),
+                ),
                 ToolCallLimitMiddleware(
                     run_limit=MAX_TOOL_CALLS_PER_RUN,
                     exit_behavior="error",
-                )
+                ),
             ],
         )
 
@@ -438,6 +484,13 @@ class RunManager:
                     for node, update in data.items():
                         if not isinstance(update, dict):
                             continue
+                        if node == "SummarizationMiddleware.before_model":
+                            self._emit_summarized(
+                                game_id,
+                                run_id,
+                                update.get("messages", []),
+                                len(state["messages"]),
+                            )
                         for message in update.get("messages", []):
                             if node == "model" and isinstance(message, AIMessage):
                                 if message.tool_calls:
@@ -499,22 +552,21 @@ class RunManager:
                                     payload["error"] = result_text
                                 self._events.append(game_id, payload)
 
-                                if name == "write_file" and ok:
+                                if (
+                                    name in FILE_CHANGE_TOOLS
+                                    and ok
+                                    and not result_text.startswith(TOOL_ERROR_PREFIX)
+                                ):
                                     path = args.get("path")
                                     if isinstance(path, str) and path:
-                                        content = args.get("content")
-                                        size = (
-                                            len(content.encode("utf-8"))
-                                            if isinstance(content, str)
-                                            else 0
-                                        )
                                         self._events.append(
                                             game_id,
                                             {
                                                 "type": "file.changed",
                                                 "runId": run_id,
                                                 "path": path,
-                                                "summary": f"已写入 {path}（{size} 字节）",
+                                                "summary": result_text
+                                                or f"已更新 {path}",
                                             },
                                         )
                                 if name == "finish" and ok and tool_state["finish_summary"]:

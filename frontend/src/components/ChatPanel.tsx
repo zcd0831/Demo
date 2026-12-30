@@ -23,6 +23,12 @@ type TimelineItem =
       finished?: TimelineEvent;
     }
   | { key: string; kind: "file"; path: string; summary: string }
+  | {
+      key: string;
+      kind: "summary";
+      compressedMessages: number;
+      summaryLength: number;
+    }
   | { key: string; kind: "final"; summary: string }
   | { key: string; kind: "failure"; message: string }
   | { key: string; kind: "cancelled" };
@@ -31,6 +37,8 @@ const TOOL_LABELS: Record<string, string> = {
   list_files: "查看文件列表",
   read_file: "读取文件",
   write_file: "写入文件",
+  edit_file: "编辑文件",
+  delete_file: "删除文件",
   finish: "结束本轮",
 };
 
@@ -85,6 +93,14 @@ function buildTimeline(events: TimelineEvent[]): TimelineItem[] {
           kind: "file",
           path: event.path,
           summary: event.summary ?? `已更新 ${event.path}`,
+        });
+        break;
+      case "context.summarized":
+        items.push({
+          key: `summary-${event.seq}`,
+          kind: "summary",
+          compressedMessages: event.compressedMessages ?? 0,
+          summaryLength: event.summaryLength ?? 0,
         });
         break;
       case "run.finished":
@@ -330,6 +346,17 @@ export function ChatPanel({
                           <code className="file-path">{item.path}</code>
                         </div>
                         <p className="file-summary">{item.summary}</p>
+                      </div>
+                    </li>
+                  );
+                case "summary":
+                  return (
+                    <li key={item.key} className="timeline-item">
+                      <div className="summary-card">
+                        <span className="summary-badge">上下文摘要</span>
+                        <p className="summary-text">
+                          旧消息较长，已把 {item.compressedMessages} 条消息压缩成摘要（{item.summaryLength} 字），后续对话会继续参考这些要点。
+                        </p>
                       </div>
                     </li>
                   );

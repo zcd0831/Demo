@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Response
 
-from .agent import INTERNAL_FILES
+from .agent import ALLOWED_EXTENSIONS, has_internal_segment
 from .games import GameNotFound, GameStore
 
 PREVIEW_CSP = (
@@ -25,9 +25,7 @@ PREVIEW_CSP = (
 
 _CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8",
-    ".htm": "text/html; charset=utf-8",
     ".js": "text/javascript; charset=utf-8",
-    ".mjs": "text/javascript; charset=utf-8",
     ".css": "text/css; charset=utf-8",
 }
 
@@ -56,7 +54,9 @@ def create_preview_router(store: GameStore) -> APIRouter:
         if candidate.is_dir():
             candidate = (candidate / "index.html").resolve()
         relative = candidate.relative_to(game_dir).as_posix()
-        if relative in INTERNAL_FILES:
+        if has_internal_segment(relative):
+            raise HTTPException(status_code=404, detail="文件不存在")
+        if candidate.suffix.lower() not in ALLOWED_EXTENSIONS:
             raise HTTPException(status_code=404, detail="文件不存在")
         if not candidate.is_file():
             raise HTTPException(status_code=404, detail="文件不存在")
