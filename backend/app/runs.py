@@ -404,8 +404,9 @@ class RunManager:
         started_call_ids: set[str] = set()
         # 模型已经发出 tool_calls、工具步骤尚未整体完成时为 True。
         in_tool_step = False
-        # 工具步骤完成后在等 values 更新，此时不能因为取消而丢掉已完成的工具结果。
-        awaiting_tool_values = False
+        # 已收到某个步骤的 updates，在等对应的 values 把完整状态写回；
+        # 此时不能因为取消而丢掉已完成步骤。
+        awaiting_step_values = False
         # 已收到 finish 或取消，等 values 把完整步骤写回后就停。
         stopping_after_tool_step = False
         finish_requested = False
@@ -420,6 +421,16 @@ class RunManager:
         pending: asyncio.Task | None = None
         try:
             while True:
+                if (
+                    pending is None
+                    and cancel_waiter.is_set()
+                    and not in_tool_step
+                    and not awaiting_step_values
+                    and not stopping_after_tool_step
+                ):
+                    # 没有正在进行的模型/工具步骤，取消立即生效。
+                    outcome = "cancelled"
+                    break
                 if pending is None:
                     pending = asyncio.create_task(iterator.__anext__())
                 waiters: set[asyncio.Task] = {pending}
@@ -437,8 +448,9 @@ class RunManager:
                     cancel_triggered = cancel_task in done
                 if (
                     cancel_triggered
+                    and pending not in done
                     and not in_tool_step
-                    and not awaiting_tool_values
+                    and not awaiting_step_values
                     and not stopping_after_tool_step
                 ):
                     # 正在模型流式输出：立即取消本次模型调用，未完成的助手消息丢弃。
@@ -573,9 +585,11 @@ class RunManager:
                                     finish_requested = True
                         if node == "tools":
                             in_tool_step = False
-                            awaiting_tool_values = True
+                            awaiting_step_values = True
                             if finish_requested or cancel_waiter.is_set():
                                 stopping_after_tool_step = True
+                        elif node == "model":
+                            awaiting_step_values = True
                     continue
 
                 if kind == "values":
@@ -583,7 +597,7 @@ class RunManager:
                     if isinstance(candidate, list):
                         state["messages"] = candidate
                         _write_messages(game_dir, candidate)
-                    awaiting_tool_values = False
+                    awaiting_step_values = False
                     if stopping_after_tool_step:
                         outcome = "finished" if finish_requested else "cancelled"
                         break
