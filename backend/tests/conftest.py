@@ -36,6 +36,8 @@ def make_client(tmp_path: Path) -> Callable[..., Any]:
         params: dict[str, Any] = {
             "data_dir": tmp_path / "data",
             "app_password": TEST_PASSWORD,
+            # 测试默认用脚本化假模型，避免依赖真实 OpenAI 配置。
+            "llm_mode": "fake",
         }
         params.update(overrides)
         app_kwargs: dict[str, Any] = {"model_factory": model_factory}

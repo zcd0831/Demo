@@ -141,6 +141,7 @@ dependencies = [
     { name = "fastapi" },
     { name = "langchain" },
     { name = "langchain-openai" },
+    { name = "openai" },
     { name = "uvicorn" },
 ]
 
@@ -155,6 +156,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.115,<1" },
     { name = "langchain", specifier = ">=1.7.1" },
     { name = "langchain-openai", specifier = ">=1.8.11" },
+    { name = "openai", specifier = ">=2.45" },
     { name = "uvicorn", specifier = ">=0.30,<1" },
 ]
 

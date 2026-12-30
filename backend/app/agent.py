@@ -1,6 +1,7 @@
 """Agent 的模型接入点、系统提示与游戏文件工具。
 
 模型接入点只有一个：``model_factory()`` 每次 run 返回一个聊天模型。
+默认 ``LLM_MODE=openai`` 通过 ``ChatOpenAI`` 调用 OpenAI 兼容接口；
 ``LLM_MODE=fake`` 使用脚本化假模型（不访问网络）；测试可以在
 ``create_app(..., model_factory=...)`` 注入按场景脚本化的假模型。
 """
@@ -12,10 +13,12 @@ import secrets
 from collections.abc import Callable
 from pathlib import Path
 
+import openai
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.tools import tool
+from langchain_openai import ChatOpenAI
 from pydantic import Field
 
 from .config import ConfigError, Settings
@@ -182,14 +185,68 @@ def build_fake_model() -> ScriptedChatModel:
 
 
 def build_model_factory(settings: Settings) -> MessageFactory:
-    """按配置返回模型工厂；真实模型接入点保留给后续 ticket。"""
+    """按配置返回模型工厂：openai 使用 ChatOpenAI，fake 使用脚本化假模型。"""
     if settings.llm_mode == "fake":
         return build_fake_model
     if settings.llm_mode == "openai":
-        raise ConfigError(
-            "当前版本尚未实现 LLM_MODE=openai；请设置 LLM_MODE=fake 使用脚本化假模型。"
-        )
+        missing = [
+            name
+            for name, value in (
+                ("OPENAI_BASE_URL", settings.openai_base_url),
+                ("OPENAI_API_KEY", settings.openai_api_key),
+                ("OPENAI_MODEL", settings.openai_model),
+            )
+            if not value.strip()
+        ]
+        if missing:
+            names = "、".join(missing)
+            raise ConfigError(
+                f"LLM_MODE=openai 缺少必需的环境变量：{names}。"
+                "请参考 .env.example 配置后重试。"
+            )
+
+        def build_openai_model() -> ChatOpenAI:
+            return ChatOpenAI(
+                base_url=settings.openai_base_url,
+                api_key=settings.openai_api_key,
+                model=settings.openai_model,
+                temperature=settings.openai_temperature,
+                max_tokens=settings.openai_max_tokens,
+            )
+
+        return build_openai_model
     raise ConfigError(f"不支持的 LLM_MODE：{settings.llm_mode!r}。")
+
+
+# 模型服务返回的错误转成可读中文；不把可能含密钥的原始鉴权文案透传给用户。
+def describe_model_error(exc: BaseException) -> str | None:
+    """把可识别的模型接入异常映射成用户可读的原因；无法识别时返回 None。"""
+    if isinstance(exc, (openai.AuthenticationError, openai.PermissionDeniedError)):
+        return (
+            "模型鉴权失败：请检查 OPENAI_API_KEY 是否正确，"
+            "以及 OPENAI_BASE_URL 是否与密钥匹配。"
+        )
+    if isinstance(exc, openai.RateLimitError):
+        return "模型服务限流：请稍后重试，并检查账户额度与速率限制。"
+    if isinstance(exc, openai.APITimeoutError):
+        return "模型请求超时：模型服务在限定时间内没有响应，请稍后重试。"
+    if isinstance(exc, openai.APIConnectionError):
+        return "无法连接模型服务：请检查 OPENAI_BASE_URL 和网络连接。"
+    if isinstance(exc, openai.BadRequestError):
+        return f"模型拒绝了本次请求：{_short_error_text(exc)}"
+    if isinstance(exc, openai.APIStatusError):
+        status = getattr(exc, "status_code", "?")
+        return f"模型服务返回错误（HTTP {status}）：{_short_error_text(exc)}"
+    if isinstance(exc, openai.OpenAIError):
+        return f"模型调用失败：{_short_error_text(exc)}"
+    if isinstance(exc, ConfigError):
+        return f"模型配置错误：{exc}"
+    return None
+
+
+def _short_error_text(exc: BaseException, limit: int = 200) -> str:
+    text = str(exc).strip() or exc.__class__.__name__
+    return text if len(text) <= limit else f"{text[:limit]}…"
 
 
 def build_tools(game_dir: Path) -> tuple[list, dict[str, str | None]]:

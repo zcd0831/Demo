@@ -14,6 +14,7 @@ type Props = {
 
 type TimelineItem =
   | { key: string; kind: "user"; content: string }
+  | { key: string; kind: "reasoning"; runId: string; text: string }
   | { key: string; kind: "assistant"; runId: string; text: string }
   | {
       key: string;
@@ -71,6 +72,22 @@ function buildTimeline(events: TimelineEvent[]): TimelineItem[] {
           content: event.content ?? "",
         });
         break;
+      case "reasoning.delta": {
+        const text = event.text ?? "";
+        if (!text) break;
+        const last = items[items.length - 1];
+        if (last && last.kind === "reasoning" && last.runId === event.runId) {
+          last.text += text;
+        } else {
+          items.push({
+            key: `reasoning-${event.seq}`,
+            kind: "reasoning",
+            runId: event.runId ?? "",
+            text,
+          });
+        }
+        break;
+      }
       case "assistant.delta": {
         const text = event.text ?? "";
         if (!text) break;
@@ -342,6 +359,15 @@ export function ChatPanel({
                         <span className="bubble-role">你</span>
                         <p className="message-text">{item.content}</p>
                       </div>
+                    </li>
+                  );
+                case "reasoning":
+                  return (
+                    <li key={item.key} className="timeline-item">
+                      <details className="reasoning-card">
+                        <summary className="reasoning-summary">思考</summary>
+                        <p className="reasoning-text">{item.text}</p>
+                      </details>
                     </li>
                   );
                 case "assistant":

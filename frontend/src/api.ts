@@ -122,7 +122,7 @@ export type TimelineEvent = {
   runId?: string;
   /** run.started：本轮用户消息。 */
   content?: string;
-  /** assistant.delta：旁白文本增量。 */
+  /** assistant.delta：旁白文本增量；reasoning.delta：思考内容增量。 */
   text?: string;
   /** tool.started / tool.finished：工具调用标识与名称。 */
   callId?: string;
