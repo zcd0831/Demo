@@ -1,0 +1,345 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>接星星</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+        overflow: hidden;
+      }
+      body {
+        background: radial-gradient(circle at 50% 0%, #22345e 0%, #0d1426 62%, #070b15 100%);
+        color: #f7f2e7;
+        font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+        touch-action: none;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      #app {
+        position: fixed;
+        inset: 0;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      .hud {
+        position: absolute;
+        top: max(14px, env(safe-area-inset-top));
+        left: 50%;
+        display: flex;
+        gap: 22px;
+        padding: 8px 18px;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        border-radius: 999px;
+        background: rgba(9, 14, 28, 0.55);
+        font-size: 14px;
+        letter-spacing: 0.04em;
+        transform: translateX(-50%);
+        pointer-events: none;
+      }
+      .hud b {
+        color: #ffd86b;
+        font-size: 17px;
+      }
+      .overlay {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        padding: 24px;
+        background: rgba(7, 11, 21, 0.72);
+        text-align: center;
+      }
+      .overlay.hidden {
+        display: none;
+      }
+      .overlay h1 {
+        margin: 0;
+        font-size: clamp(30px, 9vw, 54px);
+        letter-spacing: 0.08em;
+      }
+      .overlay p {
+        max-width: 320px;
+        margin: 0;
+        color: #c6cfe4;
+        font-size: 14px;
+        line-height: 1.8;
+      }
+      button {
+        padding: 12px 38px;
+        border: 0;
+        border-radius: 999px;
+        background: linear-gradient(135deg, #ffd86b, #ffb347);
+        color: #201704;
+        font: inherit;
+        font-size: 16px;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        cursor: pointer;
+        box-shadow: 0 10px 30px rgba(255, 190, 71, 0.28);
+      }
+      button:active {
+        transform: translateY(1px);
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="game"></canvas>
+      <div class="hud">
+        <span>得分 <b id="score">0</b></span>
+        <span>剩余 <b id="time">30</b> 秒</span>
+      </div>
+      <div class="overlay" id="overlay">
+        <h1>接星星</h1>
+        <p id="hint">移动星星篮接住掉落的星星。支持方向键 / A D，也可以直接拖动屏幕。</p>
+        <button id="start" type="button">开始游戏</button>
+      </div>
+    </div>
+
+    <script>
+      (function () {
+        "use strict";
+
+        var canvas = document.getElementById("game");
+        var ctx = canvas.getContext("2d");
+        var scoreEl = document.getElementById("score");
+        var timeEl = document.getElementById("time");
+        var overlay = document.getElementById("overlay");
+        var hintEl = document.getElementById("hint");
+        var startButton = document.getElementById("start");
+
+        var DURATION = 30;
+        var stars = [];
+        var basketX = 0;
+        var targetX = 0;
+        var basketWidth = 100;
+        var basketHeight = 16;
+        var width = 0;
+        var height = 0;
+        var dpr = 1;
+        var state = "ready";
+        var timeLeft = DURATION;
+        var score = 0;
+        var lastFrame = 0;
+        var spawnTimer = 0;
+        var keys = { left: false, right: false };
+        var pointerActive = false;
+
+        function resize() {
+          width = window.innerWidth;
+          height = window.innerHeight;
+          dpr = Math.min(window.devicePixelRatio || 1, 2);
+          canvas.width = Math.floor(width * dpr);
+          canvas.height = Math.floor(height * dpr);
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          basketWidth = Math.max(74, Math.min(132, width * 0.26));
+          basketHeight = Math.max(14, Math.min(20, height * 0.028));
+          basketX = Math.max(basketWidth / 2, Math.min(width - basketWidth / 2, basketX));
+          targetX = Math.max(basketWidth / 2, Math.min(width - basketWidth / 2, targetX));
+        }
+
+        function resetGame() {
+          stars = [];
+          score = 0;
+          timeLeft = DURATION;
+          spawnTimer = 0;
+          basketX = width / 2;
+          targetX = width / 2;
+          keys.left = false;
+          keys.right = false;
+          pointerActive = false;
+          scoreEl.textContent = "0";
+          timeEl.textContent = String(DURATION);
+        }
+
+        function startGame() {
+          resetGame();
+          state = "playing";
+          overlay.classList.add("hidden");
+          lastFrame = 0;
+        }
+
+        function endGame() {
+          state = "over";
+          overlay.classList.remove("hidden");
+          startButton.textContent = "再来一局";
+          hintEl.textContent = "本局得分 " + score + " 分。点击按钮重新开始。";
+        }
+
+        function spawnStar() {
+          var radius = 9 + Math.random() * 5;
+          stars.push({
+            x: radius + Math.random() * Math.max(1, width - radius * 2),
+            y: -radius,
+            radius: radius,
+            speed: 88 + Math.random() * 72 + (DURATION - timeLeft) * 3.2,
+            spin: (Math.random() - 0.5) * 2.4,
+            angle: Math.random() * Math.PI * 2
+          });
+        }
+
+        function drawStar(star) {
+          ctx.save();
+          ctx.translate(star.x, star.y);
+          ctx.rotate(star.angle);
+          ctx.beginPath();
+          for (var i = 0; i < 10; i += 1) {
+            var r = i % 2 === 0 ? star.radius : star.radius * 0.45;
+            var a = (Math.PI / 5) * i - Math.PI / 2;
+            if (i === 0) {
+              ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+            } else {
+              ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+            }
+          }
+          ctx.closePath();
+          ctx.fillStyle = "#ffd86b";
+          ctx.shadowColor = "rgba(255, 216, 107, 0.85)";
+          ctx.shadowBlur = 16;
+          ctx.fill();
+          ctx.restore();
+        }
+
+        function drawBasket() {
+          var left = basketX - basketWidth / 2;
+          var top = height - 34 - basketHeight;
+          var gradient = ctx.createLinearGradient(0, top, 0, top + basketHeight);
+          gradient.addColorStop(0, "#8fe3ff");
+          gradient.addColorStop(1, "#3b8fc4");
+          ctx.fillStyle = gradient;
+          ctx.beginPath();
+          if (typeof ctx.roundRect === "function") {
+            ctx.roundRect(left, top, basketWidth, basketHeight, basketHeight / 2);
+          } else {
+            ctx.rect(left, top, basketWidth, basketHeight);
+          }
+          ctx.fill();
+        }
+
+        function update(delta) {
+          timeLeft -= delta;
+          if (timeLeft <= 0) {
+            timeLeft = 0;
+            timeEl.textContent = "0";
+            endGame();
+            return;
+          }
+          timeEl.textContent = String(Math.ceil(timeLeft));
+
+          if (keys.left) targetX -= 460 * delta;
+          if (keys.right) targetX += 460 * delta;
+          targetX = Math.max(basketWidth / 2, Math.min(width - basketWidth / 2, targetX));
+          basketX += (targetX - basketX) * Math.min(1, delta * 14);
+
+          spawnTimer -= delta;
+          var interval = Math.max(0.22, 0.62 - (DURATION - timeLeft) * 0.012);
+          while (spawnTimer <= 0) {
+            spawnTimer += interval;
+            spawnStar();
+          }
+
+          var basketTop = height - 34 - basketHeight;
+          for (var i = stars.length - 1; i >= 0; i -= 1) {
+            var star = stars[i];
+            star.y += star.speed * delta;
+            star.angle += star.spin * delta;
+            if (
+              star.y + star.radius >= basketTop &&
+              star.y - star.radius <= basketTop + basketHeight &&
+              star.x >= basketX - basketWidth / 2 - star.radius &&
+              star.x <= basketX + basketWidth / 2 + star.radius
+            ) {
+              score += 1;
+              scoreEl.textContent = String(score);
+              stars.splice(i, 1);
+              continue;
+            }
+            if (star.y - star.radius > height) {
+              stars.splice(i, 1);
+            }
+          }
+        }
+
+        function draw() {
+          ctx.clearRect(0, 0, width, height);
+          var skyGlow = ctx.createRadialGradient(width / 2, 0, 0, width / 2, 0, height * 0.8);
+          skyGlow.addColorStop(0, "rgba(93, 126, 208, 0.22)");
+          skyGlow.addColorStop(1, "rgba(7, 11, 21, 0)");
+          ctx.fillStyle = skyGlow;
+          ctx.fillRect(0, 0, width, height);
+          for (var i = 0; i < stars.length; i += 1) {
+            drawStar(stars[i]);
+          }
+          drawBasket();
+        }
+
+        function frame(now) {
+          var delta = lastFrame === 0 ? 0 : Math.min(0.05, (now - lastFrame) / 1000);
+          lastFrame = now;
+          if (state === "playing") update(delta);
+          draw();
+          requestAnimationFrame(frame);
+        }
+
+        function setPointer(event) {
+          var rect = canvas.getBoundingClientRect();
+          var x = event.clientX - rect.left;
+          targetX = Math.max(basketWidth / 2, Math.min(width - basketWidth / 2, x));
+        }
+
+        window.addEventListener("resize", resize);
+        window.addEventListener("keydown", function (event) {
+          if (event.key === "ArrowLeft" || event.key === "a" || event.key === "A") {
+            keys.left = true;
+            event.preventDefault();
+          } else if (event.key === "ArrowRight" || event.key === "d" || event.key === "D") {
+            keys.right = true;
+            event.preventDefault();
+          }
+        });
+        window.addEventListener("keyup", function (event) {
+          if (event.key === "ArrowLeft" || event.key === "a" || event.key === "A") {
+            keys.left = false;
+          } else if (event.key === "ArrowRight" || event.key === "d" || event.key === "D") {
+            keys.right = false;
+          }
+        });
+        canvas.addEventListener("pointerdown", function (event) {
+          pointerActive = true;
+          setPointer(event);
+          if (canvas.setPointerCapture) canvas.setPointerCapture(event.pointerId);
+        });
+        canvas.addEventListener("pointermove", function (event) {
+          if (pointerActive) setPointer(event);
+        });
+        canvas.addEventListener("pointerup", function () {
+          pointerActive = false;
+        });
+        canvas.addEventListener("pointercancel", function () {
+          pointerActive = false;
+        });
+        startButton.addEventListener("click", startGame);
+
+        resize();
+        resetGame();
+        requestAnimationFrame(frame);
+      })();
+    </script>
+  </body>
+</html>

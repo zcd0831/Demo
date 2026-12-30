@@ -1,29 +1,346 @@
-export function ChatPanel() {
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+
+import type { Game, TimelineEvent } from "../api";
+
+type Props = {
+  game: Game | null;
+  events: TimelineEvent[];
+  running: boolean;
+  streamReady: boolean;
+  streamError: string | null;
+  onSend: (content: string) => Promise<void>;
+};
+
+type TimelineItem =
+  | { key: string; kind: "user"; content: string }
+  | { key: string; kind: "assistant"; runId: string; text: string }
+  | {
+      key: string;
+      kind: "tool";
+      name: string;
+      args: unknown;
+      finished?: TimelineEvent;
+    }
+  | { key: string; kind: "file"; path: string; summary: string }
+  | { key: string; kind: "final"; summary: string }
+  | { key: string; kind: "failure"; message: string };
+
+const TOOL_LABELS: Record<string, string> = {
+  list_files: "查看文件列表",
+  read_file: "读取文件",
+  write_file: "写入文件",
+  finish: "结束本轮",
+};
+
+function buildTimeline(events: TimelineEvent[]): TimelineItem[] {
+  const finishedByCall = new Map<string, TimelineEvent>();
+  for (const event of events) {
+    if (event.type === "tool.finished" && event.callId) {
+      finishedByCall.set(`${event.runId ?? ""}:${event.callId}`, event);
+    }
+  }
+
+  const items: TimelineItem[] = [];
+  for (const event of events) {
+    switch (event.type) {
+      case "run.started":
+        items.push({
+          key: `user-${event.seq}`,
+          kind: "user",
+          content: event.content ?? "",
+        });
+        break;
+      case "assistant.delta": {
+        const text = event.text ?? "";
+        if (!text) break;
+        const last = items[items.length - 1];
+        if (last && last.kind === "assistant" && last.runId === event.runId) {
+          last.text += text;
+        } else {
+          items.push({
+            key: `assistant-${event.seq}`,
+            kind: "assistant",
+            runId: event.runId ?? "",
+            text,
+          });
+        }
+        break;
+      }
+      case "tool.started":
+        if (!event.callId) break;
+        items.push({
+          key: `tool-${event.seq}`,
+          kind: "tool",
+          name: event.name ?? "工具",
+          args: event.args,
+          finished: finishedByCall.get(`${event.runId ?? ""}:${event.callId}`),
+        });
+        break;
+      case "file.changed":
+        if (!event.path) break;
+        items.push({
+          key: `file-${event.seq}`,
+          kind: "file",
+          path: event.path,
+          summary: event.summary ?? `已更新 ${event.path}`,
+        });
+        break;
+      case "run.finished":
+        items.push({
+          key: `final-${event.seq}`,
+          kind: "final",
+          summary: event.summary ?? "本轮已完成。",
+        });
+        break;
+      case "run.failed":
+        items.push({
+          key: `failure-${event.seq}`,
+          kind: "failure",
+          message: event.error ?? "运行失败。",
+        });
+        break;
+      default:
+        break;
+    }
+  }
+  return items;
+}
+
+function formatArgs(args: unknown): string {
+  if (args === undefined) return "{}";
+  try {
+    return JSON.stringify(args, null, 2);
+  } catch {
+    return String(args);
+  }
+}
+
+function ToolCard({ item }: { item: Extract<TimelineItem, { kind: "tool" }> }) {
+  const finished = item.finished;
+  const failed = finished?.ok === false;
+  const status = !finished ? "执行中…" : failed ? "失败" : "完成";
+  const duration =
+    finished && typeof finished.durationMs === "number"
+      ? ` · ${finished.durationMs} ms`
+      : "";
+  const label = TOOL_LABELS[item.name] ?? item.name;
+
+  return (
+    <details className={`tool-card${failed ? " is-error" : ""}`}>
+      <summary className="tool-summary">
+        <span className="tool-name">{label}</span>
+        <span className="tool-raw">{item.name}</span>
+        <span className="tool-meta">
+          {status}
+          {duration}
+        </span>
+      </summary>
+      <div className="tool-body">
+        <div className="tool-section">
+          <span className="tool-section-label">参数</span>
+          <pre className="tool-pre">{formatArgs(item.args)}</pre>
+        </div>
+        {finished ? (
+          <div className="tool-section">
+            <span className="tool-section-label">{failed ? "错误" : "结果"}</span>
+            <pre className="tool-pre">
+              {failed ? finished.error ?? "" : finished.result ?? ""}
+            </pre>
+          </div>
+        ) : null}
+      </div>
+    </details>
+  );
+}
+
+export function ChatPanel({
+  game,
+  events,
+  running,
+  streamReady,
+  streamError,
+  onSend,
+}: Props) {
+  const [draft, setDraft] = useState("");
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+  const timelineRef = useRef<HTMLDivElement>(null);
+  const items = useMemo(() => buildTimeline(events), [events]);
+
+  useEffect(() => {
+    setDraft("");
+    setSendError(null);
+  }, [game?.id]);
+
+  useEffect(() => {
+    const node = timelineRef.current;
+    if (node) node.scrollTop = node.scrollHeight;
+  }, [events.length, items.length, running]);
+
+  const canSend =
+    Boolean(game) && !running && !sending && streamReady && !streamError;
+
+  async function submit() {
+    if (!canSend) return;
+    const content = draft.trim();
+    if (!content) {
+      setSendError("请输入想做的游戏或修改内容。");
+      return;
+    }
+    setSending(true);
+    setSendError(null);
+    try {
+      await onSend(content);
+      setDraft("");
+    } catch (error) {
+      setSendError(
+        error instanceof Error && error.message
+          ? error.message
+          : "发送失败，请稍后重试。",
+      );
+    } finally {
+      setSending(false);
+    }
+  }
+
+  function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key !== "Enter" || event.shiftKey) return;
+    if (event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    void submit();
+  }
+
+  let hint = "Enter 发送，Shift + Enter 换行";
+  if (!game) {
+    hint = "请先在左侧新建或选择一个游戏";
+  } else if (running) {
+    hint = "正在生成中，本轮结束后可以继续发送";
+  } else if (streamError) {
+    hint = streamError;
+  } else if (!streamReady) {
+    hint = "正在连接事件流…";
+  }
+
   return (
     <div className="panel-body chat-layout">
       <header className="panel-heading">
         <h2>对话</h2>
+        {running ? (
+          <span className="running-indicator" role="status">
+            生成中…
+          </span>
+        ) : null}
       </header>
 
-      <div className="empty-state chat-empty">
-        <p className="empty-title">还没有可对话的游戏</p>
-        <p className="empty-hint">
-          选择一个游戏后，在这里用中文描述你的想法，Agent 会帮你完成制作。
-        </p>
+      <div className="timeline-scroll" ref={timelineRef}>
+        {!game ? (
+          <div className="empty-state chat-empty">
+            <p className="empty-title">还没有可对话的游戏</p>
+            <p className="empty-hint">
+              选择一个游戏后，在这里用中文描述你的想法，Agent 会帮你完成制作。
+            </p>
+          </div>
+        ) : items.length === 0 ? (
+          <div className="empty-state chat-empty">
+            <p className="empty-title">还没有对话</p>
+            <p className="empty-hint">
+              用中文描述你想做的小游戏，Agent 会写文件、展示过程，写完后可以直接在右侧试玩。
+            </p>
+          </div>
+        ) : (
+          <ol className="timeline" aria-label="工作过程时间线">
+            {items.map((item) => {
+              switch (item.kind) {
+                case "user":
+                  return (
+                    <li
+                      key={item.key}
+                      className="timeline-item timeline-item-user"
+                    >
+                      <div className="user-bubble">
+                        <span className="bubble-role">你</span>
+                        <p className="message-text">{item.content}</p>
+                      </div>
+                    </li>
+                  );
+                case "assistant":
+                  return (
+                    <li key={item.key} className="timeline-item">
+                      <div className="assistant-note">
+                        <span className="bubble-role">Agent</span>
+                        <p className="message-text">{item.text}</p>
+                      </div>
+                    </li>
+                  );
+                case "tool":
+                  return (
+                    <li key={item.key} className="timeline-item">
+                      <ToolCard item={item} />
+                    </li>
+                  );
+                case "file":
+                  return (
+                    <li key={item.key} className="timeline-item">
+                      <div className="file-card">
+                        <div className="file-card-head">
+                          <span className="file-badge">文件变更</span>
+                          <code className="file-path">{item.path}</code>
+                        </div>
+                        <p className="file-summary">{item.summary}</p>
+                      </div>
+                    </li>
+                  );
+                case "final":
+                  return (
+                    <li key={item.key} className="timeline-item">
+                      <div className="final-card">
+                        <span className="final-badge">本轮完成</span>
+                        <p className="final-text">{item.summary}</p>
+                      </div>
+                    </li>
+                  );
+                case "failure":
+                  return (
+                    <li key={item.key} className="timeline-item">
+                      <div className="error-card">
+                        <span className="error-badge">生成失败</span>
+                        <p className="error-text">{item.message}</p>
+                      </div>
+                    </li>
+                  );
+              }
+            })}
+          </ol>
+        )}
       </div>
 
       <div className="composer" aria-label="消息输入区">
         <textarea
           className="composer-input"
           rows={3}
-          placeholder="描述你想做的小游戏…"
+          placeholder={
+            game ? "描述你想做的小游戏…" : "请先在左侧新建或选择一个游戏"
+          }
           aria-label="消息输入"
-          disabled
+          value={draft}
+          disabled={!game}
+          onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={handleKeyDown}
         />
+        {sendError ? (
+          <p className="composer-error" role="alert">
+            {sendError}
+          </p>
+        ) : null}
         <div className="composer-footer">
-          <span className="composer-hint">Enter 发送，Shift + Enter 换行</span>
-          <button type="button" className="primary-button" disabled>
-            发送
+          <span className="composer-hint">{hint}</span>
+          <button
+            type="button"
+            className="primary-button"
+            disabled={!canSend || draft.trim().length === 0}
+            onClick={() => void submit()}
+          >
+            {sending ? "发送中…" : "发送"}
           </button>
         </div>
       </div>
