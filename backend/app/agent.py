@@ -1,6 +1,7 @@
 """Agent 的模型接入点、系统提示与游戏文件工具。
 
 模型接入点只有一个：``model_factory()`` 每次 run 返回一个聊天模型。
+默认 ``LLM_MODE=openai`` 通过 ``ChatOpenAI`` 调用 OpenAI 兼容接口；
 ``LLM_MODE=fake`` 使用脚本化假模型（不访问网络）；测试可以在
 ``create_app(..., model_factory=...)`` 注入按场景脚本化的假模型。
 """
