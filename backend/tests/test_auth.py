@@ -156,6 +156,8 @@ def test_secure_cookie_is_configured_through_environment(
     monkeypatch.setenv("GAME_AGENT_DATA_DIR", str(tmp_path / "env-data"))
     monkeypatch.setenv("APP_PASSWORD", password)
     monkeypatch.setenv("GAME_AGENT_COOKIE_SECURE", "true")
+    # 这个测试只验证 cookie 的 Secure 开关；模型配置不在此处验证。
+    monkeypatch.setenv("LLM_MODE", "fake")
 
     with TestClient(create_app(Settings.from_env())) as client:
         response = client.post("/api/auth/login", json={"password": password})

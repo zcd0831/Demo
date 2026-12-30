@@ -36,6 +36,7 @@ from .agent import (
     TOOL_ERROR_PREFIX,
     MessageFactory,
     build_tools,
+    describe_model_error,
 )
 from .events import EventLog
 from .games import GameNotFound, GameStore
@@ -91,8 +92,65 @@ def _write_messages(game_dir: Path, messages: list) -> None:
         temp_path.unlink(missing_ok=True)
 
 
+# 不同 provider 把“思考内容”放在不同的 best-effort 字段里；只读不写。
+REASONING_KEYS = ("reasoning_content", "reasoning", "reasoning_text", "thinking")
+REASONING_BLOCK_TYPES = frozenset({"reasoning", "thinking"})
+
+
+def _reasoning_value_text(value: Any) -> str:
+    """把 reasoning 字段的值（字符串/字典/内容块列表）归一成纯文本。"""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        for key in ("content", "text", "reasoning", "thinking"):
+            text = _reasoning_value_text(value.get(key))
+            if text:
+                return text
+        return ""
+    if isinstance(value, list):
+        return "".join(_reasoning_value_text(item) for item in value)
+    return ""
+
+
+def _reasoning_text(message: Any) -> str:
+    """best-effort 读取消息/chunk 中的思考内容。
+
+    ChatOpenAI 只保留标准字段，真实 DeepSeek 端点可能拿不到 reasoning_content；
+    这里兼容 additional_kwargs、response_metadata 以及 reasoning 内容块。
+    """
+    for container in (
+        getattr(message, "additional_kwargs", None),
+        getattr(message, "response_metadata", None),
+    ):
+        if not isinstance(container, dict):
+            continue
+        for key in REASONING_KEYS:
+            if key in container:
+                text = _reasoning_value_text(container[key])
+                if text:
+                    return text
+
+    content = getattr(message, "content", None)
+    if isinstance(content, list):
+        parts: list[str] = []
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") not in REASONING_BLOCK_TYPES:
+                continue
+            parts.append(
+                _reasoning_value_text(
+                    block.get("reasoning")
+                    or block.get("thinking")
+                    or block.get("text")
+                )
+            )
+        return "".join(parts)
+    return ""
+
+
 def _content_text(content: Any) -> str:
-    """把消息内容（字符串或内容块列表）归一成纯文本。"""
+    """把消息内容（字符串或内容块列表）归一成纯文本，跳过思考内容块。"""
     if isinstance(content, str):
         return content
     if isinstance(content, list):
@@ -101,6 +159,8 @@ def _content_text(content: Any) -> str:
             if isinstance(block, str):
                 parts.append(block)
             elif isinstance(block, dict):
+                if block.get("type") in REASONING_BLOCK_TYPES:
+                    continue
                 text = block.get("text")
                 if isinstance(text, str):
                     parts.append(text)
@@ -258,7 +318,7 @@ class RunManager:
                     {
                         "type": "run.failed",
                         "runId": run_id,
-                        "error": f"运行失败：{exc}",
+                        "error": describe_model_error(exc) or f"运行失败：{exc}",
                     },
                 )
             except OSError:
@@ -366,7 +426,7 @@ class RunManager:
         except Exception as exc:  # noqa: BLE001 - 模型或工具异常要落成可读失败
             logger.exception("游戏 %s 的 run %s 失败", game_id, run_id)
             outcome = "failed"
-            error = f"运行失败：{exc}"
+            error = describe_model_error(exc) or f"运行失败：{exc}"
 
         # 停止/失败时可能停在模型步骤中途：把不完整的 AIMessage 丢掉再落盘。
         final_messages = _sanitize_messages(state["messages"])
@@ -484,6 +544,12 @@ class RunManager:
                         continue
                     if not isinstance(message, (AIMessage, AIMessageChunk)):
                         continue
+                    reasoning = _reasoning_text(message)
+                    if reasoning:
+                        self._events.append(
+                            game_id,
+                            {"type": "reasoning.delta", "runId": run_id, "text": reasoning},
+                        )
                     text = _content_text(message.content)
                     if text:
                         self._events.append(

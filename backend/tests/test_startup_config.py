@@ -13,21 +13,30 @@ from pathlib import Path
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 
-AUTH_ENV_VARS = (
+# 测试进程不能继承开发者本机的配置，否则“缺失”场景会被真实值掩盖。
+CONFIG_ENV_VARS = (
     "GAME_AGENT_DATA_DIR",
     "APP_PASSWORD",
     "GAME_AGENT_COOKIE_SECURE",
     "GAME_AGENT_SESSION_TTL_SECONDS",
+    "LLM_MODE",
+    "OPENAI_BASE_URL",
+    "OPENAI_API_KEY",
+    "OPENAI_MODEL",
+    "OPENAI_TEMPERATURE",
+    "OPENAI_MAX_TOKENS",
 )
 
 
-def start_backend(env_updates: dict[str, str]) -> subprocess.CompletedProcess[str]:
+def start_backend(
+    env_updates: dict[str, str], *args: str
+) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
-    for name in AUTH_ENV_VARS:
+    for name in CONFIG_ENV_VARS:
         env.pop(name, None)
     env.update(env_updates)
     return subprocess.run(
-        [sys.executable, "-m", "app"],
+        [sys.executable, "-m", "app", *args],
         cwd=BACKEND_DIR,
         env=env,
         capture_output=True,
@@ -66,3 +75,53 @@ def test_blank_values_count_as_missing() -> None:
     assert result.returncode != 0
     assert "GAME_AGENT_DATA_DIR" in result.stderr
     assert "APP_PASSWORD" in result.stderr
+
+
+def test_default_openai_mode_fails_without_model_configuration(tmp_path: Path) -> None:
+    # 不设置 LLM_MODE 时默认是 openai；缺少模型三要素必须启动失败并逐项点名。
+    result = start_backend(
+        {
+            "GAME_AGENT_DATA_DIR": str(tmp_path / "data"),
+            "APP_PASSWORD": "correct horse battery staple",
+        },
+        "--check",
+    )
+
+    assert result.returncode != 0
+    assert "启动失败" in result.stderr
+    for name in ("OPENAI_BASE_URL", "OPENAI_API_KEY", "OPENAI_MODEL"):
+        assert name in result.stderr
+
+
+def test_fake_mode_provides_a_startup_without_any_openai_configuration(
+    tmp_path: Path,
+) -> None:
+    result = start_backend(
+        {
+            "GAME_AGENT_DATA_DIR": str(tmp_path / "data"),
+            "APP_PASSWORD": "correct horse battery staple",
+            "LLM_MODE": "fake",
+        },
+        "--check",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "配置检查通过" in result.stdout
+
+
+def test_openai_mode_passes_startup_check_with_model_configuration(
+    tmp_path: Path,
+) -> None:
+    result = start_backend(
+        {
+            "GAME_AGENT_DATA_DIR": str(tmp_path / "data"),
+            "APP_PASSWORD": "correct horse battery staple",
+            "OPENAI_BASE_URL": "https://llm.example.invalid/v1",
+            "OPENAI_API_KEY": "sk-test-not-a-real-key",
+            "OPENAI_MODEL": "example-model",
+        },
+        "--check",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "配置检查通过" in result.stdout

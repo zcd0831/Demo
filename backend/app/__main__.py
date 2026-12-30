@@ -26,6 +26,9 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         app = create_app(settings)
+    except ConfigError as exc:
+        print(f"启动失败：{exc}", file=sys.stderr)
+        return 1
     except OSError as exc:
         print(f"启动失败：无法准备数据目录 {settings.data_dir}：{exc}", file=sys.stderr)
         return 1

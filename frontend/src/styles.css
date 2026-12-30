@@ -799,6 +799,49 @@ button:disabled {
   line-height: 1.7;
 }
 
+.reasoning-card {
+  max-width: 94%;
+  border: 1px dashed var(--line);
+  border-radius: 12px;
+  background: #f7f3e9;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.reasoning-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+}
+
+.reasoning-summary::-webkit-details-marker {
+  display: none;
+}
+
+.reasoning-summary::after {
+  content: "▾";
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 10px;
+  transition: transform 0.15s ease;
+}
+
+.reasoning-card[open] .reasoning-summary::after {
+  transform: rotate(180deg);
+}
+
+.reasoning-text {
+  margin: 0;
+  padding: 0 12px 10px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 .bubble-role {
   display: block;
   margin-bottom: 4px;
