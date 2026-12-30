@@ -262,6 +262,15 @@ button:disabled {
   overflow: hidden;
 }
 
+.workbench-error {
+  flex: 0 0 auto;
+  padding: 8px 24px;
+  border-bottom: 1px solid #e8c9c2;
+  background: #fbeeea;
+  color: var(--danger);
+  font-size: 13px;
+}
+
 .topbar {
   display: flex;
   flex: 0 0 auto;
@@ -348,6 +357,12 @@ button:disabled {
 .mobile-games-menu .empty-state {
   min-height: 132px;
   padding: 20px 18px;
+}
+
+/* 窄屏下拉自身负责滚动，内部列表不再嵌套滚动。 */
+.mobile-games-menu .games-list {
+  flex: 0 1 auto;
+  overflow-y: visible;
 }
 
 .workspace {
@@ -442,6 +457,172 @@ button:disabled {
   line-height: 1.7;
 }
 
+/* ---------- 游戏列表 ---------- */
+
+.games-toolbar {
+  flex: 0 0 auto;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.new-game-button {
+  width: 100%;
+  padding: 9px 12px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 10px;
+  background: var(--paper-soft);
+  color: var(--accent-strong);
+  font-size: 13px;
+  font-weight: 600;
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease;
+}
+
+.new-game-button:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.new-game-button:disabled {
+  border-color: var(--line);
+  color: var(--muted);
+}
+
+.games-loading {
+  padding: 26px 20px;
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+.games-list {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 0;
+  margin: 0;
+  padding: 8px;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.game-item {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 6px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease;
+}
+
+.game-item:hover {
+  background: var(--paper-soft);
+}
+
+.game-item.is-selected {
+  border-color: var(--line-strong);
+  background: var(--accent-soft);
+}
+
+.game-select {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 13px;
+  text-align: left;
+}
+
+.game-item.is-selected .game-select {
+  color: var(--accent-strong);
+  font-weight: 700;
+}
+
+.game-title {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.running-badge {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #efe1bd;
+  color: #7a5a1c;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.game-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 2px;
+}
+
+.icon-button {
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.icon-button:hover {
+  background: var(--paper);
+  color: var(--ink-soft);
+}
+
+.icon-danger:hover {
+  color: var(--danger);
+}
+
+.rename-form {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  padding: 2px;
+}
+
+.rename-input {
+  height: 36px;
+  padding: 0 10px;
+  font-size: 13px;
+}
+
+.rename-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.rename-save {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fffdf8;
+}
+
+.rename-save:hover:not(:disabled) {
+  background: var(--accent-strong);
+}
+
 .chat-empty {
   border-bottom: 1px solid var(--line);
 }
@@ -515,6 +696,10 @@ button:disabled {
   .topbar {
     gap: 12px;
     padding: 0 16px;
+  }
+
+  .workbench-error {
+    padding: 8px 16px;
   }
 
   .mobile-games {
