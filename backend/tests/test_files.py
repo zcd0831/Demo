@@ -31,6 +31,10 @@ INDEX_HTML = """<!doctype html>
 """
 STYLE_CSS = "body { margin: 0; background: #111; color: #eee; }\n"
 GAME_JS = "console.log('game ready');\n"
+# 满足 validate 的最小 HTML（入口、基本结构、无外部资源）。
+MINIMAL_HTML = (
+    '<!doctype html><html><head><title>t</title></head><body></body></html>'
+)
 
 
 def login(client: TestClient, password: str) -> None:
@@ -163,7 +167,13 @@ def test_edit_and_delete_file_update_content_and_emit_file_changed(
     first = [
         tool_call(
             "write_file",
-            {"path": "index.html", "content": "<!doctype html><p>hello original</p>"},
+            {
+                "path": "index.html",
+                "content": (
+                    "<!doctype html><html><head><title>t</title></head>"
+                    "<body><p>hello original</p></body></html>"
+                ),
+            },
             "call_index",
         ),
         tool_call(
@@ -227,7 +237,7 @@ def test_tools_and_preview_only_expose_html_js_css_game_files(
         login(client, password)
         game_id = create_game(client)
         game_dir = tmp_path / "data" / "games" / game_id
-        (game_dir / "index.html").write_text("<!doctype html><p>ok</p>", encoding="utf-8")
+        (game_dir / "index.html").write_text(MINIMAL_HTML, encoding="utf-8")
         (game_dir / "style.css").write_text("p{color:red}", encoding="utf-8")
         (game_dir / "js").mkdir()
         (game_dir / "js" / "app.js").write_text("console.log('ok');", encoding="utf-8")
@@ -318,6 +328,8 @@ def test_unsafe_paths_bad_extensions_and_internal_files_are_rejected_without_lan
         login(client, password)
         game_id = create_game(client)
         game_dir = tmp_path / "data" / "games" / game_id
+        # 预置一个合法入口，使模型最终调用 finish 时能通过静态校验。
+        (game_dir / "index.html").write_text(MINIMAL_HTML, encoding="utf-8")
         meta_before = (game_dir / "meta.json").read_text(encoding="utf-8")
 
         send_message(client, game_id, "尝试越界和写内部文件")
@@ -348,6 +360,7 @@ def test_unsafe_paths_bad_extensions_and_internal_files_are_rejected_without_lan
         # 游戏目录里没有多出任何临时文件或非法文件。
         assert sorted(path.name for path in game_dir.iterdir()) == [
             "events.jsonl",
+            "index.html",
             "messages.json",
             "meta.json",
         ]
@@ -356,10 +369,14 @@ def test_unsafe_paths_bad_extensions_and_internal_files_are_rejected_without_lan
 def test_missing_files_and_invalid_edits_return_tool_errors(
     make_client, password: str, tmp_path: Path
 ) -> None:
+    edit_html = (
+        "<!doctype html><html><head><title>t</title></head>"
+        "<body><p>A A</p></body></html>"
+    )
     responses = [
         tool_call(
             "write_file",
-            {"path": "index.html", "content": "<p>A A</p>"},
+            {"path": "index.html", "content": edit_html},
             "call_write",
         ),
         tool_call(
@@ -414,14 +431,24 @@ def test_missing_files_and_invalid_edits_return_tool_errors(
         page = (tmp_path / "data" / "games" / game_id / "index.html").read_text(
             encoding="utf-8"
         )
-        assert page == "<p>B B</p>"
+        assert page == (
+            "<!doctype html><html><head><title>t</title></head>"
+            "<body><p>B B</p></body></html>"
+        )
 
 
 def test_total_game_file_size_is_capped_at_three_megabytes(
     make_client, password: str, tmp_path: Path
 ) -> None:
     megabyte = 1024 * 1024
+    index_size = len(MINIMAL_HTML)
+    c_size = megabyte - index_size
     responses = [
+        tool_call(
+            "write_file",
+            {"path": "index.html", "content": MINIMAL_HTML},
+            "call_index",
+        ),
         tool_call(
             "write_file",
             {"path": "big.html", "content": "x" * (3 * megabyte + 1)},
@@ -439,7 +466,7 @@ def test_total_game_file_size_is_capped_at_three_megabytes(
         ),
         tool_call(
             "write_file",
-            {"path": "c.html", "content": "c" * megabyte},
+            {"path": "c.html", "content": "c" * c_size},
             "call_c",
         ),
         tool_call(
@@ -463,15 +490,20 @@ def test_total_game_file_size_is_capped_at_three_megabytes(
 
         events = read_events(tmp_path, game_id)
         write_results = tool_results(events, "write_file")
-        assert write_results[0].startswith("错误：")
-        assert write_results[1].startswith("已写入 a.html")
-        assert write_results[2].startswith("错误：")
-        assert write_results[3].startswith("已写入 c.html")
+        assert write_results[0].startswith("已写入 index.html")
+        assert write_results[1].startswith("错误：")
+        assert write_results[2].startswith("已写入 a.html")
+        assert write_results[3].startswith("错误：")
+        assert write_results[4].startswith("已写入 c.html")
         assert tool_results(events, "edit_file")[0].startswith("错误：")
 
         game_dir = tmp_path / "data" / "games" / game_id
         assert not (game_dir / "big.html").exists()
         assert not (game_dir / "b.html").exists()
         assert (game_dir / "a.html").stat().st_size == 2 * megabyte
-        assert (game_dir / "c.html").stat().st_size == megabyte
-        assert [event["path"] for event in file_changes(events)] == ["a.html", "c.html"]
+        assert (game_dir / "c.html").stat().st_size == c_size
+        assert [event["path"] for event in file_changes(events)] == [
+            "index.html",
+            "a.html",
+            "c.html",
+        ]

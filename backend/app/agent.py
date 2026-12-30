@@ -19,6 +19,7 @@ from langchain_core.tools import tool
 from pydantic import Field
 
 from .config import ConfigError, Settings
+from .validation import validate_game
 
 MessageFactory = Callable[[], BaseChatModel]
 
@@ -44,12 +45,13 @@ SYSTEM_PROMPT = """你是「小游戏工坊」的网页小游戏制作助手，�
 
 工作方式：
 1. 先用 list_files 和 read_file 了解游戏目录当前有哪些文件，再决定怎么改；修改已有游戏时不要凭空覆盖。
-2. 用 write_file 写出完整的游戏文件，入口固定为 index.html，其他文件用相对路径引用（可以放在 css/、js/ 这类子目录里）。
+2. 用 write_file 写出完整的游戏文件，入口固定为 index.html，其他文件用相对路径引用（可以放在 css/、js/ 这类子目录里）。index.html 必须包含 <!doctype html>、<html>、<head>、<body> 基本结构且不能为空。
 3. 小改动优先用 edit_file(path, old_string, new_string, replace_all)，删除不再需要的文件用 delete_file(path)。
 4. 只操作游戏目录内的 HTML / JS / CSS 文本文件；内部文件由系统管理，工具无法读写。单个游戏的所有游戏文件累计不能超过 3MB。
 5. 游戏必须可以直接试玩：有开始、结束和重新开始，支持键盘操作，也支持触屏，画面自适应视口。
-6. 游戏状态只保存在内存里；禁止使用 localStorage、sessionStorage、cookie、fetch、WebSocket，也不要引用任何外部网络资源或 CDN。
-7. 一轮结束时调用 finish(summary)，summary 用一两句中文说明这一轮做了什么。"""
+6. 游戏状态只保存在内存里；禁止使用 localStorage、sessionStorage、cookie、fetch、WebSocket，也不要引用任何外部网络资源或 CDN（HTML 属性、CSS 的 url()/@import、JS 的 import / 动态加载等都不能指向 http(s):// 或 // 地址）。
+7. 结束前先调用 validate() 做静态校验：它会检查 index.html、基本 HTML 结构、外部资源引用，并按 <script> 的 type 做 JavaScript 语法检查（module 用 .mjs，其余用 .cjs，经 node --check）。校验失败会返回可读错误，请按提示修复后再次 validate。
+8. 一轮结束时调用 finish(summary)，summary 用一两句中文说明这一轮做了什么。finish 内部会先执行 validate，校验不通过时本轮不会结束，而是把错误返回给你继续修复；只有校验通过才会结束本轮。"""
 
 
 # 摘要中间件用默认摘要提示词单独调用一次模型；假模型据此识别摘要请求，
@@ -109,7 +111,7 @@ class ScriptedChatModel(BaseChatModel):
 
 
 def build_fake_responses() -> list[AIMessage]:
-    """固定顺序调用 list_files / write_file / read_file / finish 的脚本。"""
+    """固定顺序调用 list_files / write_file / read_file / validate / finish 的脚本。"""
     nonce = secrets.token_hex(4)
     sample_html = SAMPLE_GAME_PATH.read_text(encoding="utf-8")
     summary = (
@@ -151,7 +153,18 @@ def build_fake_responses() -> list[AIMessage]:
             ],
         ),
         AIMessage(
-            content="游戏已经生成完成，可以开始试玩了。",
+            content="文件内容确认无误，现在调用 validate 做静态校验，确认入口、结构和脚本语法。",
+            tool_calls=[
+                {
+                    "name": "validate",
+                    "args": {},
+                    "id": f"call_validate_{nonce}",
+                    "type": "tool_call",
+                }
+            ],
+        ),
+        AIMessage(
+            content="校验通过，游戏已经生成完成，可以开始试玩了。",
             tool_calls=[
                 {
                     "name": "finish",
@@ -350,12 +363,31 @@ def build_tools(game_dir: Path) -> tuple[list, dict[str, str | None]]:
         return f"已删除 {relative}"
 
     @tool
+    def validate() -> str:
+        """静态校验当前游戏：入口、基本 HTML 结构、外部资源引用与 JavaScript 语法。"""
+        errors = validate_game(game_dir)
+        if errors:
+            detail = "\n".join(f"- {error}" for error in errors)
+            return f"{TOOL_ERROR_PREFIX}校验未通过：\n{detail}"
+        return "校验通过：index.html 结构正常，未发现外部资源引用，JavaScript 语法检查通过。"
+
+    @tool
     def finish(summary: str) -> str:
-        """结束本轮生成；summary 用一两句中文说明这一轮做了什么。"""
+        """结束本轮生成；summary 用一两句中文说明这一轮做了什么。校验未通过时不会结束本轮。"""
         cleaned = summary.strip() if isinstance(summary, str) else ""
         if not cleaned:
             return f"{TOOL_ERROR_PREFIX}finish 需要提供一两句中文说明。"
+        errors = validate_game(game_dir)
+        if errors:
+            detail = "\n".join(f"- {error}" for error in errors)
+            return (
+                f"{TOOL_ERROR_PREFIX}校验未通过，本轮尚未结束。"
+                f"请修复以下问题后再次调用 validate 或 finish：\n{detail}"
+            )
         state["finish_summary"] = cleaned
         return f"已结束本轮：{cleaned}"
 
-    return [list_files, read_file, write_file, edit_file, delete_file, finish], state
+    return (
+        [list_files, read_file, write_file, edit_file, delete_file, validate, finish],
+        state,
+    )
