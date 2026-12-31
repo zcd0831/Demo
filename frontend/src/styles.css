@@ -275,12 +275,77 @@ button:disabled {
 /* ---------- 首页 ---------- */
 
 .home-page {
-  display: grid;
-  place-items: center;
+  display: flex;
+  flex-direction: column;
   min-height: 100vh;
   min-height: 100dvh;
-  padding: 40px 20px;
   background: var(--paper);
+}
+
+.home-topbar {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 16px;
+  padding: 18px 24px;
+}
+
+.home-brand {
+  flex: 1 1 auto;
+}
+
+.home-main {
+  display: grid;
+  flex: 1 1 auto;
+  place-items: center;
+  width: 100%;
+  padding: 32px 20px 40px;
+}
+
+.user-menu {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.user-menu-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.user-menu-caret {
+  font-size: 11px;
+}
+
+.user-menu-panel {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 8px);
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 160px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+
+.user-menu-item {
+  border: 0;
+  border-radius: 8px;
+  padding: 9px 12px;
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: 13px;
+  text-align: left;
+}
+
+.user-menu-item:hover,
+.user-menu-item:focus-visible {
+  background: var(--paper-soft);
+  color: var(--ink);
 }
 
 .home-hero {
@@ -378,8 +443,12 @@ button:disabled {
 }
 
 @media (max-width: 480px) {
-  .home-page {
-    padding: 28px 16px;
+  .home-main {
+    padding: 24px 16px 32px;
+  }
+
+  .home-topbar {
+    padding: 14px 16px;
   }
 
   .home-composer {
@@ -426,6 +495,16 @@ button:disabled {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+.brand-button {
+  appearance: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
 }
 
 .brand-name {

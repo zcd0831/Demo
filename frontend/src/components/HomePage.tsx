@@ -1,11 +1,16 @@
 import { useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 
-import { createGame, sendMessage } from "../api";
+import { createGame, logout, sendMessage } from "../api";
 import { messageOf } from "../errors";
+import { HomeUserMenu } from "./HomeUserMenu";
 
 type Props = {
   /** 游戏与首条消息都创建成功后，把要选中的游戏交给工作台。 */
   onGameCreated: (gameId: string) => void;
+  /** 从“我的”菜单进入工作台。 */
+  onOpenWorkbench: () => void;
+  /** 退出接口完成后回到登录页。 */
+  onLoggedOut: () => void;
 };
 
 const EXAMPLE_PROMPTS = [
@@ -15,12 +20,17 @@ const EXAMPLE_PROMPTS = [
   "做一个像素风跳跃小游戏",
 ];
 
-export function HomePage({ onGameCreated }: Props) {
+export function HomePage({
+  onGameCreated,
+  onOpenWorkbench,
+  onLoggedOut,
+}: Props) {
   const [idea, setIdea] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const loggingOutRef = useRef(false);
 
   function applyExample(prompt: string) {
     setIdea(prompt);
@@ -61,66 +71,91 @@ export function HomePage({ onGameCreated }: Props) {
     void submitIdea();
   }
 
+  async function handleLogout() {
+    if (loggingOutRef.current) return;
+    loggingOutRef.current = true;
+    try {
+      await logout();
+    } catch {
+      // 即使退出请求失败也回到登录页；后续请求会再次要求登录。
+    } finally {
+      loggingOutRef.current = false;
+      onLoggedOut();
+    }
+  }
+
   return (
-    <main className="home-page">
-      <section className="home-hero" aria-labelledby="home-title">
-        <h1 id="home-title" className="home-title">
-          用对话，做出可玩的小游戏
-        </h1>
-        <p className="home-subtitle">
-          描述你的想法，Agent 写好代码后可以直接试玩
-        </p>
-
-        <form className="home-composer" onSubmit={handleSubmit} noValidate>
-          <textarea
-            ref={inputRef}
-            className="home-input"
-            rows={5}
-            aria-label="描述你想做的网页小游戏"
-            placeholder="描述你想做的网页小游戏……"
-            value={idea}
-            autoFocus
-            disabled={submitting}
-            onChange={(event) => setIdea(event.target.value)}
-            onKeyDown={handleKeyDown}
-          />
-          {error ? (
-            <p className="form-error home-error" role="alert">
-              {error}
-            </p>
-          ) : null}
-          <div className="home-composer-footer">
-            <button
-              type="submit"
-              className="primary-button home-start-button"
-              disabled={submitting || idea.trim().length === 0}
-            >
-              {submitting ? (
-                "创建中…"
-              ) : (
-                <>
-                  开始
-                  <span aria-hidden="true"> →</span>
-                </>
-              )}
-            </button>
-          </div>
-        </form>
-
-        <div className="home-examples" aria-label="示例提示词">
-          {EXAMPLE_PROMPTS.map((prompt) => (
-            <button
-              key={prompt}
-              type="button"
-              className="home-example-button"
-              disabled={submitting}
-              onClick={() => applyExample(prompt)}
-            >
-              {prompt}
-            </button>
-          ))}
+    <div className="home-page">
+      <header className="home-topbar">
+        <div className="brand home-brand">
+          <span className="brand-name">小游戏工坊</span>
         </div>
-      </section>
-    </main>
+        <HomeUserMenu
+          onOpenWorkbench={onOpenWorkbench}
+          onLogout={handleLogout}
+        />
+      </header>
+
+      <main className="home-main">
+        <section className="home-hero" aria-labelledby="home-title">
+          <h1 id="home-title" className="home-title">
+            用对话，做出可玩的小游戏
+          </h1>
+          <p className="home-subtitle">
+            描述你的想法，Agent 写好代码后可以直接试玩
+          </p>
+
+          <form className="home-composer" onSubmit={handleSubmit} noValidate>
+            <textarea
+              ref={inputRef}
+              className="home-input"
+              rows={5}
+              aria-label="描述你想做的网页小游戏"
+              placeholder="描述你想做的网页小游戏……"
+              value={idea}
+              autoFocus
+              disabled={submitting}
+              onChange={(event) => setIdea(event.target.value)}
+              onKeyDown={handleKeyDown}
+            />
+            {error ? (
+              <p className="form-error home-error" role="alert">
+                {error}
+              </p>
+            ) : null}
+            <div className="home-composer-footer">
+              <button
+                type="submit"
+                className="primary-button home-start-button"
+                disabled={submitting || idea.trim().length === 0}
+              >
+                {submitting ? (
+                  "创建中…"
+                ) : (
+                  <>
+                    开始
+                    <span aria-hidden="true"> →</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </form>
+
+          <div className="home-examples" aria-label="示例提示词">
+            {EXAMPLE_PROMPTS.map((prompt) => (
+              <button
+                key={prompt}
+                type="button"
+                className="home-example-button"
+                disabled={submitting}
+                onClick={() => applyExample(prompt)}
+              >
+                {prompt}
+              </button>
+            ))}
+          </div>
+        </section>
+      </main>
+    </div>
   );
 }

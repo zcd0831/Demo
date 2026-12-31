@@ -21,6 +21,8 @@ import { PreviewPanel } from "./PreviewPanel";
 
 type Props = {
   onLoggedOut: () => void;
+  /** 点击品牌返回首页。 */
+  onHome: () => void;
   /** 从首页新建游戏进入时，优先选中的游戏；通过其它入口进入时为空。 */
   initialSelectedGameId?: string | null;
 };
@@ -51,7 +53,11 @@ function storeSelection(gameId: string | null): void {
   }
 }
 
-export function Workbench({ onLoggedOut, initialSelectedGameId = null }: Props) {
+export function Workbench({
+  onLoggedOut,
+  onHome,
+  initialSelectedGameId = null,
+}: Props) {
   const [busy, setBusy] = useState(false);
   const [games, setGames] = useState<Game[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -276,10 +282,15 @@ export function Workbench({ onLoggedOut, initialSelectedGameId = null }: Props) 
   return (
     <div className="workbench">
       <header className="topbar">
-        <div className="brand" aria-label="小游戏工坊 / Game Agent">
+        <button
+          type="button"
+          className="brand brand-button"
+          aria-label="返回首页：小游戏工坊 / Game Agent"
+          onClick={onHome}
+        >
           <span className="brand-name">小游戏工坊</span>
           <span className="brand-sub">/ Game Agent</span>
-        </div>
+        </button>
 
         <details className="mobile-games" ref={mobileGamesRef}>
           <summary>游戏列表</summary>
