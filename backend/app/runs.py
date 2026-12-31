@@ -32,6 +32,7 @@ from pydantic import BaseModel, field_validator
 
 from .agent import (
     FILE_CHANGE_TOOLS,
+    NO_CHANGE_SUMMARY,
     SYSTEM_PROMPT,
     TOOL_ERROR_PREFIX,
     MessageFactory,
@@ -474,9 +475,13 @@ class RunManager:
         _write_messages(game_dir, final_messages)
 
         if outcome == "finished" and not tool_state["finish_summary"]:
-            # 只有通过 validate 的 finish 才记录 summary；自然结束不产生 run.finished。
-            outcome = "failed"
-            error = "本轮没有通过静态校验的 finish，请重试并重新调用 finish。"
+            if tool_state["file_changed"]:
+                # 本轮成功改过文件：必须有一次通过静态校验的 finish。
+                outcome = "failed"
+                error = "本轮没有通过静态校验的 finish，请重试并重新调用 finish。"
+            else:
+                # 纯对话轮次自然结束：未改动文件，无需静态校验。
+                tool_state["finish_summary"] = NO_CHANGE_SUMMARY
 
         if outcome == "finished":
             event = {
