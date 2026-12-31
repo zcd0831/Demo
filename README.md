@@ -11,7 +11,9 @@
 - **沙箱预览**：右侧 iframe 使用 `sandbox="allow-scripts"`（不授予 `allow-same-origin`），游戏运行在 opaque origin 中，无法访问宿主页面、宿主存储或后端 API；预览响应带严格 CSP，游戏不能联网或引用外部资源。
 - **口令登录**：单口令登录，会话默认 7 天；除登录与登录状态查询外的 `/api/*` 都需要有效会话。
 - **文件系统持久化**：无数据库；游戏、消息状态与时间线事件都按游戏保存在数据目录中，重启后仍在。
-- **静态校验门禁**：结束前执行 `validate()`，检查入口、HTML 结构、外部资源引用，并用 `node --check` 检查 JS 语法；`finish` 只有在校验通过后才结束本轮。
+- **静态校验与轮次结束**：本轮成功改过游戏文件（`write_file` / `edit_file` / `delete_file`）时，结束前必须有一次通过 `validate()` 的 `finish`；`validate()` 检查入口、HTML 结构、外部资源引用，并用 `node --check` 检查 JS 语法，校验失败会返回给模型继续修复。`read_file`、`list_files` 不算改动；本轮没有任何成功文件改动时不要求静态校验，模型自然结束也算成功，`run.finished` 的 summary 固定为“本轮未改动游戏文件。”，模型主动调用 `finish` 时沿用它的 summary。
+- **新游戏先澄清**：系统提示要求 Agent 在新游戏需求不够明确时，先用 1–2 句话复述理解并提 2–4 个带推荐默认值的关键问题、不写文件，等用户回复后再开发；需求已具体或用户说“直接做”时直接开工；修改已有游戏只在有歧义时询问。澄清只是系统提示中的软约束，不拦截工具调用。
+- **上下文预算**：长对话摘要的触发阈值跟随模型上下文窗口（`GAME_AGENT_CONTEXT_WINDOW_TOKENS` > 模型 profile 的 `max_input_tokens` > 128,000），达到窗口的 0.8 倍时压缩旧消息并保留最近 20 条。该预算只影响应用自身的摘要时机，不会改变模型 provider 的真实上下文窗口。
 - **运行边界**：默认每轮最多 100 次工具调用、最长 600 秒（可用 `GAME_AGENT_MAX_TOOL_CALLS_PER_RUN` 与 `GAME_AGENT_RUN_TIMEOUT_SECONDS` 调整）；单次 `read_file` 默认 100,000 字符并可用 `GAME_AGENT_MAX_READ_CHARS` 调整；可随时停止。同一游戏同时只允许一个 run，不同游戏可并行。
 - **首页入口**：登录后先进入浅色首页，输入想法即可创建新游戏并进入工作台；右上角“我的”可回到工作台或退出登录。首页与工作台之间不引入 URL 路由，刷新后按会话级存储恢复停留页面（存储不可用或工作台游戏列表加载失败时回到首页）。
 - **模型模式**：`LLM_MODE=openai` 通过 `ChatOpenAI` 调用 OpenAI 兼容接口；`LLM_MODE=fake` 使用脚本化假模型，无需 API key，适合演示和测试。
@@ -25,7 +27,7 @@
 | [Node.js](https://nodejs.org/) | **20.19+ 或 22.12+**（Vite 8 的要求；建议 22 / 24，本次验证 v24.22.1） | 前端构建，以及后端运行时用 `node --check` 校验 JS 语法 |
 | [pnpm](https://pnpm.io/installation) | 最新稳定版（本次验证 12.5.1） | 前端依赖与构建 |
 
-Node 不只是前端工具：后端 `validate()` 会在运行时调用 `node --check` 检查游戏脚本，因此**后端进程的 `PATH` 中必须有 `node`**。缺少 Node 时，含 JavaScript 的游戏校验会失败，Agent 通常无法通过 `finish`。`uv` 安装到 `~/.local/bin` 时 Makefile 会自动把它加入 `PATH`；手工执行 `uv` 命令前请确认它已在 `PATH` 中。
+Node 不只是前端工具：后端 `validate()` 会在运行时调用 `node --check` 检查游戏脚本，因此**后端进程的 `PATH` 中必须有 `node`**。缺少 Node 时，含 JavaScript 的游戏校验会失败，Agent 在有文件改动的轮次通常无法通过 `finish`（未改动文件的轮次跳过校验，不受影响）。`uv` 安装到 `~/.local/bin` 时 Makefile 会自动把它加入 `PATH`；手工执行 `uv` 命令前请确认它已在 `PATH` 中。
 
 如果本机没有 Python 3.13，可先用 `uv python install 3.13` 安装。
 
@@ -55,6 +57,7 @@ make install
 | `OPENAI_MODEL` | `openai` 模式必填 | 无 | 模型名，例如 `gpt-4o-mini`、`deepseek-chat`。 |
 | `OPENAI_TEMPERATURE` | 可选 | `0.3` | 采样温度，范围 0–2。 |
 | `OPENAI_MAX_TOKENS` | 可选 | `8192` | 单次模型回复的最大 token 数，正整数。 |
+| `GAME_AGENT_CONTEXT_WINDOW_TOKENS` | 可选 | 模型 profile 的 `max_input_tokens`；识别不到回退 `128000` | 应用侧摘要预算使用的模型上下文窗口（tokens），正整数。优先级：本变量 > 模型 profile 的 `max_input_tokens` > `128000`。应填写模型真实的输入窗口；填得过小会导致频繁摘要，甚至提前触及每轮工具调用上限。只影响应用自身的摘要时机，不改变模型 provider 的真实上下文窗口，也与单次回复输出上限 `OPENAI_MAX_TOKENS` 无关。 |
 | `GAME_AGENT_COOKIE_SECURE` | 可选 | `false` | 设为 `true` 时会话 cookie 带 `Secure`（HTTPS 部署应设置）。接受 `true`/`false`，也接受 `1`/`0`、`yes`/`no`、`on`/`off`。 |
 | `GAME_AGENT_SESSION_TTL_SECONDS` | 可选 | `604800`（7 天） | 会话有效期，正整数（秒）。 |
 | `GAME_AGENT_MAX_READ_CHARS` | 可选 | `100000` | `read_file` 单次读取的默认字符数与单次上限，正整数。仍支持 `offset` / `limit` 分页；文件超过单次上限时用 `offset` 继续读取。 |
@@ -64,6 +67,18 @@ make install
 会话 cookie 由服务端签发：`httpOnly`、`SameSite=Lax`、`Path=/`；默认 7 天。会话保存在内存中，进程重启后全部失效，需要重新登录。
 
 `LLM_MODE=fake` 时不访问外部模型，也不需要任何 `OPENAI_*` 配置（保留 `.env.example` 中的占位值即可，它们会被忽略）。fake 模式按固定脚本依次调用 `list_files`、`write_file`、`read_file`、`validate`、`finish`，生成一个“接星星”示例游戏。
+
+### 上下文预算与模型窗口
+
+长对话摘要的触发条件是已用 token 达到上下文窗口的 **0.8 倍**，触发后压缩旧消息并保留最近 **20 条**（使用 LangChain 内置的近似 token 计数）。窗口按以下优先级解析：
+
+1. `GAME_AGENT_CONTEXT_WINDOW_TOKENS`（显式配置，正整数）；
+2. 模型 profile 的 `max_input_tokens`（`ChatOpenAI` 内置 profile，例如 `gpt-4.1` 的 `max_input_tokens` 为 1,047,576）；
+3. 两者都取不到时回退到 `128000`，并在服务端日志输出 warning 提示（不在前端显示）。
+
+`GAME_AGENT_CONTEXT_WINDOW_TOKENS` 只影响应用自身的摘要预算，**不会设置或改变模型 provider 的真实上下文窗口**；`OPENAI_MAX_TOKENS` 仍只是单次回复的输出上限。模型不在内置 profile 中（例如 `deepseek-chat`）时，如果不显式设置该变量，就会按 128,000 回退，而不是自动使用模型实际更大的窗口。
+
+该变量应填写模型真实的输入窗口：填得过小（或远低于模型实际窗口）会导致频繁触发摘要、压缩更多旧消息，甚至因此提前达到每轮工具调用次数上限。
 
 ## 快速开始（fake 模式，无需 API key）
 
@@ -118,17 +133,42 @@ make install
    OPENAI_BASE_URL=https://api.deepseek.com/v1
    OPENAI_API_KEY=sk-替换成你的密钥
    OPENAI_MODEL=deepseek-chat
+   # 可选：模型不在内置 profile 中时，按模型真实输入窗口设置摘要预算
+   # GAME_AGENT_CONTEXT_WINDOW_TOKENS=128000
    ```
 
-   任何支持工具调用的 OpenAI 兼容 Chat Completions 接口都可以使用；换成其他服务时替换 `OPENAI_BASE_URL`、`OPENAI_API_KEY` 与 `OPENAI_MODEL` 即可。`OPENAI_TEMPERATURE`（默认 0.3）与 `OPENAI_MAX_TOKENS`（默认 8192）按需覆盖。
+   任何支持工具调用的 OpenAI 兼容 Chat Completions 接口都可以使用；换成其他服务时替换 `OPENAI_BASE_URL`、`OPENAI_API_KEY` 与 `OPENAI_MODEL` 即可。`OPENAI_TEMPERATURE`（默认 0.3）与 `OPENAI_MAX_TOKENS`（默认 8192）按需覆盖。若所选模型不在内置 profile 中（例如 `deepseek-chat`），请按模型文档设置 `GAME_AGENT_CONTEXT_WINDOW_TOKENS` 为模型真实的输入窗口；不设置时会回退 128,000。
 
 2. 重新执行 `make dev`。缺少任一 `OPENAI_*` 必填项时启动会直接失败并给出提示。
 
 3. 密钥只放在 `.env` 或部署环境变量中。`.env` 不入库，也不要贴到 issue、聊天记录或日志里。
 
+4. 真实模型下的需求澄清与上下文窗口行为需要人工验证（自动化测试只断言系统提示与配置接线，不访问外部模型）：
+   - 新建游戏后先发送一条模糊需求（例如“我想做一个游戏”），确认 Agent 先复述理解、提出 2–4 个带推荐默认值的问题且不写文件；回复“就按默认做”后再开始开发。若首条需求已具体或明确说“直接做”，应直接开工。
+   - 验证摘要时，可在长对话前把 `GAME_AGENT_CONTEXT_WINDOW_TOKENS` 设为较小值（如 `4000`），确认时间线出现 `context.summarized`；验证完请改回模型真实的输入窗口。窗口过小会导致频繁摘要，甚至提前触及每轮工具调用上限。详见上文“上下文预算与模型窗口”。
+
 **关于思考内容**：若模型返回思考/reasoning 字段，时间线会显示一个默认折叠的“思考”区。这是 best-effort 能力：不同 provider 返回思考内容的字段不同，`ChatOpenAI` 也只会保留标准字段；当前代码兼容 `additional_kwargs` / `response_metadata` 中的 `reasoning_content`、`reasoning`、`reasoning_text`、`thinking`，以及 `reasoning` / `thinking` 内容块，但某些端点可能完全不暴露思考内容。看不到思考不影响旁白、工具调用和游戏生成。请以 `.env` 配置的真实 provider 手工验证（自动化测试通过注入脚本化假模型验证接线，不访问外部模型）。
 
 模型鉴权失败、限流、超时、连接失败等会转成可读的 `run.failed`，不会让请求一直挂住；每轮仍受工具调用次数与总时长限制（默认 100 次 / 600 秒，可用 `GAME_AGENT_MAX_TOOL_CALLS_PER_RUN` 与 `GAME_AGENT_RUN_TIMEOUT_SECONDS` 调整）。
+
+## 轮次结束、静态校验与需求澄清
+
+### 轮次结束与静态校验
+
+一次运行是否要求静态校验，按**本轮有没有成功的文件改动**判定：`write_file`、`edit_file`、`delete_file` 任一成功即算改动；`read_file`、`list_files` 不算。
+
+- **本轮没有成功改动**：`finish` 不执行静态校验，直接接受该轮；模型不调用 `finish` 而自然结束也算成功，此时 `run.finished` 的 `summary` 固定为“本轮未改动游戏文件。”。模型主动调用 `finish` 时沿用模型传入的 `summary`。
+- **本轮有成功改动**：必须有一次通过静态校验的 `finish` 才能结束本轮；校验失败、错误文案与“错误返回给模型继续修复”的行为不变。只删除入口文件也算有改动，并会在结束时因缺少 `index.html` 而校验失败。
+- 显式调用 `validate()` 工具本身的行为不变，始终校验当前游戏；变化只发生在无改动轮次的 `finish` 与结束判定。
+- `run.finished` / `run.failed` / `run.cancelled` 的事件形状和前端逻辑不变。
+
+### 新游戏澄清
+
+- 新游戏需求不够明确时，Agent 先用 1–2 句话复述理解，再提出 2–4 个关键问题，每个问题带推荐默认值，并且本轮不写文件；用户回复后再开发，回复“就按默认做”时按推荐默认值开始。
+- 首条需求已经足够具体，或用户明确说“直接做”时，可以直接开发；修改已有游戏只在需求有歧义时询问。
+- 澄清只是系统提示中的**软约束**，不是硬性拦截：不拦截写文件工具，也没有新增工具、API 或硬门禁，是否询问由模型根据需求明确程度判断。
+- **fake 模式仍按固定脚本一轮生成示例游戏，不会展示澄清流程**，这是预期行为；演示和既有测试不受影响。
+- 真实模型是否遵守澄清流程需要人工验证；自动化测试只断言系统提示包含这些要求，并用脚本化假模型验证纯对话轮次行为。
 
 ## 常用命令
 
@@ -288,6 +328,7 @@ game.example.com {
 3. 本轮正常结束后，右侧预览能直接试玩；点击“新窗口打开”也能加载。
 4. 检查未登录访问 `/api/games` 返回 401，登录后正常；`/api/auth/status` 可匿名查询。
 5. 如果用真实模型，确认所选 provider 支持工具调用；模型配置错误会以 `run.failed` 显示。
+6. 如果用真实模型，再发送一条模糊的新游戏需求，确认 Agent 先复述理解并提问、不写文件，回复“就按默认做”后才开始开发；该行为依赖系统提示，需人工验证（fake 模式不会展示澄清步骤）。
 
 ## 已知边界与限制
 
@@ -307,9 +348,10 @@ game.example.com {
 
 - 主要行为测试走**后端 HTTP/SSE API**：`backend/tests/` 通过 ASGI 进程内接口驱动 FastAPI 应用，并在模型接入点注入按场景脚本化的假模型（与 `LLM_MODE=fake` 使用同一替换点）；测试使用临时数据目录和固定口令，不访问外部模型或网络 API。
 - 另有少量测试辅助，不改变“以 HTTP 行为断言”的原则：`test_startup_config.py` 直接启动 `python -m app --check` 验证进程级配置失败（缺失/非法环境变量、仓库内数据目录）；取消、超时与工具错误测试通过 `create_app` 的 `tools_factory`（注入慢工具或会抛异常的工具）与 `run_timeout_seconds` 缩短等待，断言仍基于 HTTP 响应、SSE 事件与落盘文件。工具/模型工厂的字段级断言不作为测试目标。
+- 本轮相关覆盖：纯对话结束语义（自然结束的固定 summary、无改动 `finish`、只读轮次、写入后校验与删除入口）在 `test_validate.py`；澄清工作流程的系统提示在 `test_clarification.py`；摘要阈值与窗口优先级在 `test_summarization.py`；读取上限、工具调用次数与超时的环境变量生效在 `test_files.py` / `test_runs.py`；四个新变量的默认值和非法值启动失败在 `test_startup_config.py`。
 - 前端 App 级测试位于 `frontend/src/__tests__/`：渲染整个应用，只在 HTTP（`fetch`）与事件流（`EventSource`）边界换成内存假实现，用真实的 `sessionStorage` / `localStorage` 驱动刷新恢复与选中游戏恢复，断言用户可见页面与发出的请求；不启动后端或真实模型。前端不做浏览器 E2E 或像素级视觉回归，视觉改动在真实浏览器中按桌面与移动端宽度人工核对。
 - `make test` 运行后端 `pytest`、前端类型检查与前端 Vitest 测试；`make build` 验证生产构建。
-- 人工验证完整链路请用 `LLM_MODE=fake`：登录、新建、发消息、观察时间线、预览、停止/继续，全程不需要 API key。
+- 人工验证完整链路请用 `LLM_MODE=fake`：登录、新建、发消息、观察时间线、预览、停止/继续，全程不需要 API key；fake 模式固定一轮生成，不会展示澄清流程，澄清与上下文窗口需按真实模型说明人工验证。
 - `.env` 已在 `.gitignore` 中；数据目录必须位于仓库外，且没有为它设置忽略规则。不要把密钥、数据目录或构建产物提交到版本库。
 
 ## 目录结构
@@ -335,7 +377,7 @@ game.example.com {
 
 **登录成功但刷新后又回到登录页。** 若把 `GAME_AGENT_COOKIE_SECURE` 设为 `true`，确认实际是用 HTTPS 访问（纯 HTTP 下浏览器不会回传 Secure cookie）；同时确认反向代理原样转发 `Set-Cookie`。服务重启后内存会话清空，也需要重新登录。
 
-**校验一直报找不到 Node。** 后端进程的 `PATH` 中没有 `node`。安装 Node（20.19+ 或 22.12+）并确保启动后端的环境能看到它；`node --check` 是校验的一部分，缺少 Node 时含 JavaScript 的校验会失败，通常无法通过 `finish`。
+**校验一直报找不到 Node。** 后端进程的 `PATH` 中没有 `node`。安装 Node（20.19+ 或 22.12+）并确保启动后端的环境能看到它；`node --check` 是校验的一部分，缺少 Node 时含 JavaScript 的校验会失败，Agent 在有文件改动的轮次通常无法通过 `finish`（未改动文件的轮次跳过校验，不受影响）。
 
 **为什么没有看到思考内容？** 思考区是 best-effort：取决于 provider 是否返回、以什么字段返回，以及 `ChatOpenAI` 是否保留。看不到不影响旁白与工具过程。
 
