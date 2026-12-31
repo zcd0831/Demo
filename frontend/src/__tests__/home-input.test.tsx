@@ -1,21 +1,14 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import { renderApp } from "../test/appHarness";
+import { openHome } from "../test/appHarness";
 
-const HOME_PLACEHOLDER = "描述你想做的网页小游戏……";
 const EXAMPLE_PROMPTS = [
   "做一个贪吃蛇小游戏",
   "做一个打砖块小游戏",
   "做一个接星星的小游戏",
   "做一个像素风跳跃小游戏",
 ];
-
-async function openHome(options?: Parameters<typeof renderApp>[0]) {
-  const app = renderApp(options);
-  const input = await screen.findByPlaceholderText(HOME_PLACEHOLDER);
-  return { ...app, input };
-}
 
 describe("首页输入体验", () => {
   it("四个示例提示词只替换输入内容并聚焦，不直接创建游戏", async () => {

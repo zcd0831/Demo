@@ -1,20 +1,14 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import { renderApp } from "../test/appHarness";
+import {
+  HOME_PLACEHOLDER,
+  HOME_SUBTITLE,
+  HOME_TITLE,
+  openHome,
+  renderApp,
+} from "../test/appHarness";
 import { makeGame } from "../test/fakeBackend";
-
-const HOME_TITLE = "用对话，做出可玩的小游戏";
-const HOME_SUBTITLE = "描述你的想法，Agent 写好代码后可以直接试玩";
-const HOME_PLACEHOLDER = "描述你想做的网页小游戏……";
-
-async function openHome(
-  options?: Parameters<typeof renderApp>[0],
-) {
-  const app = renderApp(options);
-  await screen.findByPlaceholderText(HOME_PLACEHOLDER);
-  return app;
-}
 
 describe("首页入口", () => {
   it("未登录只能看到登录页，登录成功后进入首页", async () => {

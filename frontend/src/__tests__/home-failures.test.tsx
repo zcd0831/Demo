@@ -1,18 +1,10 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import { renderApp } from "../test/appHarness";
+import { HOME_TITLE, openHome } from "../test/appHarness";
 import { makeGame } from "../test/fakeBackend";
 
-const HOME_TITLE = "用对话，做出可玩的小游戏";
-const HOME_PLACEHOLDER = "描述你想做的网页小游戏……";
 const IDEA = "做一个贪吃蛇小游戏";
-
-async function openHome(options?: Parameters<typeof renderApp>[0]) {
-  const app = renderApp(options);
-  const input = await screen.findByPlaceholderText(HOME_PLACEHOLDER);
-  return { ...app, input };
-}
 
 function gameMutations(
   requests: Array<{ method: string; path: string }>,

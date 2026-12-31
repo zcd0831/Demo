@@ -4,6 +4,7 @@ import { fetchAuthStatus } from "./api";
 import { HomePage } from "./components/HomePage";
 import { LoginPage } from "./components/LoginPage";
 import { Workbench } from "./components/Workbench";
+import { readStoredValue, removeStoredValue, writeStoredValue } from "./storage";
 
 type Phase = "checking" | "login" | "home" | "workbench";
 type StoredPage = "home" | "workbench";
@@ -12,24 +13,16 @@ type StoredPage = "home" | "workbench";
 const PAGE_KEY = "game-agent:page";
 
 function readStoredPage(): StoredPage | null {
-  try {
-    const value = window.sessionStorage.getItem(PAGE_KEY);
-    return value === "home" || value === "workbench" ? value : null;
-  } catch {
-    // 存储被禁用或不可用时按首页处理，不影响登录保护。
-    return null;
-  }
+  // 存储被禁用、不可用或值非法时都按首页处理，不影响登录保护。
+  const value = readStoredValue("session", PAGE_KEY);
+  return value === "home" || value === "workbench" ? value : null;
 }
 
 function storePage(page: StoredPage | null): void {
-  try {
-    if (page) {
-      window.sessionStorage.setItem(PAGE_KEY, page);
-    } else {
-      window.sessionStorage.removeItem(PAGE_KEY);
-    }
-  } catch {
-    // 写不进去只是少一次刷新恢复，不影响当前导航。
+  if (page) {
+    writeStoredValue("session", PAGE_KEY, page);
+  } else {
+    removeStoredValue("session", PAGE_KEY);
   }
 }
 
@@ -108,6 +101,7 @@ export default function App() {
     <Workbench
       onLoggedOut={showLogin}
       onHome={showHome}
+      onLoadFailed={showHome}
       initialSelectedGameId={pendingGameId}
     />
   );

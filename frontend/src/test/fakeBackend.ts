@@ -138,7 +138,7 @@ export function createFakeBackend(options: FakeBackendOptions = {}): FakeBackend
       return jsonResponse(game, 201);
     }
 
-    const gameMatch = /^\/api\/games\/([^/]+)(?:\/(messages|events|cancel))?$/.exec(
+    const gameMatch = /^\/api\/games\/([^/]+)(?:\/(messages|events))?$/.exec(
       pathname,
     );
     if (gameMatch) {
@@ -148,14 +148,6 @@ export function createFakeBackend(options: FakeBackendOptions = {}): FakeBackend
 
       if (game) {
         if (!action && method === "GET") return jsonResponse(game);
-        if (!action && method === "PATCH") {
-          const title =
-            body && typeof body === "object" && "title" in body
-              ? String((body as { title: unknown }).title)
-              : game.title;
-          game.title = title;
-          return jsonResponse(game);
-        }
         if (!action && method === "DELETE") {
           state.games = state.games.filter((candidate) => candidate.id !== gameId);
           return new Response(null, { status: 204 });
@@ -183,9 +175,6 @@ export function createFakeBackend(options: FakeBackendOptions = {}): FakeBackend
             (event) => event.seq > afterSeq,
           );
           return jsonResponse({ events });
-        }
-        if (action === "cancel" && method === "POST") {
-          return new Response(null, { status: 204 });
         }
       }
     }
