@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 
 import { login } from "../api";
+import { BrandMark } from "./BrandMark";
 
 type Props = {
   onLoggedIn: () => void;
@@ -34,7 +35,10 @@ export function LoginPage({ onLoggedIn }: Props) {
   return (
     <main className="login-page">
       <section className="login-card" aria-labelledby="login-title">
-        <p className="login-kicker">网页小游戏制作工作台</p>
+        <p className="login-kicker">
+          <BrandMark className="login-brand-mark" />
+          <span>网页小游戏制作工作台</span>
+        </p>
         <h1 id="login-title" className="login-title">
           小游戏工坊
         </h1>

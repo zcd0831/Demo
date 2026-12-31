@@ -2,6 +2,7 @@ import { useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 
 import { createGame, deleteGame, logout, sendMessage } from "../api";
 import { messageOf } from "../errors";
+import { BrandMark } from "./BrandMark";
 import { HomeUserMenu } from "./HomeUserMenu";
 
 type Props = {
@@ -115,8 +116,9 @@ export function HomePage({
   return (
     <div className="home-page">
       <header className="home-topbar">
-        <div className="brand home-brand">
-          <span className="brand-name">小游戏工坊</span>
+        <div className="home-brand">
+          <BrandMark className="home-brand-mark" />
+          <span className="home-brand-name">小游戏工坊</span>
         </div>
         <HomeUserMenu
           onOpenWorkbench={onOpenWorkbench}
