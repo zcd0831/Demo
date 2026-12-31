@@ -43,6 +43,7 @@ def create_app(
         ),
         max_read_chars=settings.max_read_chars,
         max_tool_calls_per_run=settings.max_tool_calls_per_run,
+        context_window_tokens=settings.context_window_tokens,
         tools_factory=tools_factory,
     )
     # 启动时收尾上次进程被杀时停在半途的 run：补失败终态并清理未配对工具调用。

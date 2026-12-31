@@ -33,6 +33,7 @@ from pydantic import BaseModel, field_validator
 
 from .agent import (
     FILE_CHANGE_TOOLS,
+    NO_CHANGE_SUMMARY,
     SYSTEM_PROMPT,
     TOOL_ERROR_PREFIX,
     MessageFactory,
@@ -42,6 +43,7 @@ from .agent import (
     normalize_game_path,
 )
 from .config import (
+    DEFAULT_CONTEXT_WINDOW_TOKENS,
     DEFAULT_MAX_READ_CHARS,
     DEFAULT_MAX_TOOL_CALLS_PER_RUN,
     DEFAULT_RUN_TIMEOUT_SECONDS,
@@ -54,6 +56,10 @@ logger = logging.getLogger(__name__)
 
 MESSAGES_FILENAME = "messages.json"
 
+# 摘要触发阈值占模型上下文窗口的比例。
+SUMMARIZE_AT_WINDOW_FRACTION = 0.8
+DEFAULT_MESSAGES_TO_KEEP = 20
+
 # 终态事件：出现后这个 run 不再被视为进行中。
 TERMINAL_EVENT_TYPES = frozenset({"run.finished", "run.failed", "run.cancelled"})
 # 进程重启时给中断 run 补的失败说明。
@@ -61,6 +67,27 @@ INTERRUPTED_RUN_ERROR = "服务重启导致本轮运行中断，本轮已标记�
 
 # 工具工厂可注入：生产使用 build_tools，测试可包一层慢工具验证取消时机。
 ToolsFactory = Callable[[Path], tuple[list, dict]]
+
+
+def resolve_context_window_tokens(model: Any, configured_tokens: int | None) -> int:
+    """按 环境变量 > 模型 profile 的 max_input_tokens > 128,000 解析窗口。"""
+    if configured_tokens is not None:
+        return configured_tokens
+    profile = getattr(model, "profile", None)
+    if isinstance(profile, dict):
+        max_input_tokens = profile.get("max_input_tokens")
+        if (
+            isinstance(max_input_tokens, int)
+            and not isinstance(max_input_tokens, bool)
+            and max_input_tokens > 0
+        ):
+            return max_input_tokens
+    logger.warning(
+        "模型 profile 无法识别 max_input_tokens，且未设置 "
+        "GAME_AGENT_CONTEXT_WINDOW_TOKENS；上下文窗口回退为 %s tokens。",
+        DEFAULT_CONTEXT_WINDOW_TOKENS,
+    )
+    return DEFAULT_CONTEXT_WINDOW_TOKENS
 
 
 @dataclass(slots=True)
@@ -225,6 +252,7 @@ class RunManager:
         run_timeout_seconds: float = DEFAULT_RUN_TIMEOUT_SECONDS,
         max_read_chars: int = DEFAULT_MAX_READ_CHARS,
         max_tool_calls_per_run: int = DEFAULT_MAX_TOOL_CALLS_PER_RUN,
+        context_window_tokens: int | None = None,
         tools_factory: ToolsFactory | None = None,
     ) -> None:
         self._store = store
@@ -232,6 +260,7 @@ class RunManager:
         self._model_factory = model_factory
         self._run_timeout_seconds = run_timeout_seconds
         self._max_tool_calls_per_run = max_tool_calls_per_run
+        self._context_window_tokens = context_window_tokens
         self._tools_factory = tools_factory or partial(
             build_tools, max_read_chars=max_read_chars
         )
@@ -416,18 +445,24 @@ class RunManager:
     ) -> None:
         tools, tool_state = self._tools_factory(game_dir)
         model = self._model_factory()
+        context_window = resolve_context_window_tokens(
+            model, self._context_window_tokens
+        )
+        summarize_after_tokens = max(
+            1, int(context_window * SUMMARIZE_AT_WINDOW_FRACTION)
+        )
         agent = create_agent(
             model=model,
             tools=tools,
             system_prompt=SYSTEM_PROMPT,
-            # 内置工具错误/重试中间件 + 长对话自动把旧消息压缩成摘要（保留最近 20 条；
-            # 摘要复用同一个模型实例）+ 工具调用次数上限。
+            # 内置工具错误/重试中间件 + 长对话自动把旧消息压缩成摘要（按模型窗口的
+            # 0.8 倍触发，保留最近 20 条；摘要复用同一个模型实例）+ 工具调用次数上限。
             middleware=[
                 *build_tool_middleware(),
                 SummarizationMiddleware(
                     model=model,
-                    trigger=("tokens", 20000),
-                    keep=("messages", 20),
+                    trigger=("tokens", summarize_after_tokens),
+                    keep=("messages", DEFAULT_MESSAGES_TO_KEEP),
                 ),
                 ToolCallLimitMiddleware(
                     run_limit=self._max_tool_calls_per_run,
@@ -481,9 +516,13 @@ class RunManager:
         _write_messages(game_dir, final_messages)
 
         if outcome == "finished" and not tool_state["finish_summary"]:
-            # 只有通过 validate 的 finish 才记录 summary；自然结束不产生 run.finished。
-            outcome = "failed"
-            error = "本轮没有通过静态校验的 finish，请重试并重新调用 finish。"
+            if tool_state["file_changed"]:
+                # 本轮成功改过文件：必须有一次通过静态校验的 finish。
+                outcome = "failed"
+                error = "本轮没有通过静态校验的 finish，请重试并重新调用 finish。"
+            else:
+                # 纯对话轮次自然结束：未改动文件，无需静态校验。
+                tool_state["finish_summary"] = NO_CHANGE_SUMMARY
 
         if outcome == "finished":
             event = {

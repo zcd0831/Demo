@@ -11,6 +11,7 @@ from __future__ import annotations
 import secrets
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import openai
 from langchain.agents.middleware import ToolErrorMiddleware, ToolRetryMiddleware
@@ -38,6 +39,8 @@ SAMPLE_GAME_PATH = Path(__file__).with_name("sample_game.html")
 # 会修改游戏文件的工具：run 据其成功结果发出 file.changed 事件。
 FILE_CHANGE_TOOLS = frozenset({"write_file", "edit_file", "delete_file"})
 TOOL_ERROR_PREFIX = "错误："
+# 本轮没有成功改动游戏文件时，自然结束的 run.finished 使用固定总结。
+NO_CHANGE_SUMMARY = "本轮未改动游戏文件。"
 
 
 def has_internal_segment(relative: str) -> bool:
@@ -46,6 +49,12 @@ def has_internal_segment(relative: str) -> bool:
 
 
 SYSTEM_PROMPT = """你是「小游戏工坊」的网页小游戏制作助手，用中文和用户交流。
+
+需求澄清：
+- 新游戏：如果用户的第一条需求还不够明确，先不要写任何文件。用 1–2 句话复述你的理解，再提出 2–4 个关键问题，每个问题都给出推荐默认值，然后等用户回复；用户回复后再开始开发；用户回复“就按默认做”时，按推荐默认值直接开始开发。
+- 如果用户的第一条需求已经足够具体，或者用户明确说“直接做”，就直接开始开发，不必为了澄清而停顿。
+- 修改已有游戏：先了解现有实现；只有需求有歧义时才提问，没有歧义的日常修改直接做。
+- 以上澄清流程只是软约束，不是硬性拦截：是否询问由你根据需求明确程度判断，你随时都可以按需要使用文件工具。
 
 工作方式：
 1. 先用 list_files 和 read_file 了解游戏目录当前有哪些文件，再决定怎么改；修改已有游戏时不要凭空覆盖。
@@ -290,10 +299,15 @@ def normalize_game_path(game_dir: Path, raw_path: str) -> str:
 
 def build_tools(
     game_dir: Path, *, max_read_chars: int = DEFAULT_MAX_READ_CHARS
-) -> tuple[list, dict[str, str | None]]:
+) -> tuple[list, dict[str, Any]]:
     """构造绑定到某个游戏目录的工具，并返回供 run 收集 finish 小结的状态。"""
     game_dir = game_dir.resolve()
-    state: dict[str, str | None] = {"finish_summary": None}
+    state: dict[str, Any] = {"finish_summary": None, "file_changed": False}
+
+    def record_file_change() -> None:
+        """成功改动文件后，之前 finish 的小结不再代表最终状态。"""
+        state["file_changed"] = True
+        state["finish_summary"] = None
 
     def resolve_path(raw_path: str) -> tuple[Path, str]:
         relative = normalize_game_path(game_dir, raw_path)
@@ -381,6 +395,7 @@ def build_tools(
             atomic_write(target, data)
         except OSError as exc:
             return f"{TOOL_ERROR_PREFIX}写入 {relative} 失败：{exc}"
+        record_file_change()
         return f"已写入 {relative}（{len(data)} 字节）"
 
     @tool
@@ -426,6 +441,7 @@ def build_tools(
             atomic_write(target, data)
         except OSError as exc:
             return f"{TOOL_ERROR_PREFIX}写入 {relative} 失败：{exc}"
+        record_file_change()
         replaced = occurrences if replace_all else 1
         return f"已修改 {relative}（替换 {replaced} 处）"
 
@@ -442,6 +458,7 @@ def build_tools(
             target.unlink()
         except OSError as exc:
             return f"{TOOL_ERROR_PREFIX}删除 {relative} 失败：{exc}"
+        record_file_change()
         return f"已删除 {relative}"
 
     @tool
@@ -455,17 +472,21 @@ def build_tools(
 
     @tool
     def finish(summary: str) -> str:
-        """结束本轮生成；summary 用一两句中文说明这一轮做了什么。校验未通过时不会结束本轮。"""
+        """结束本轮生成；summary 用一两句中文说明这一轮做了什么。
+
+        校验未通过时不会结束本轮；本轮未改动游戏文件时跳过校验。
+        """
         cleaned = summary.strip() if isinstance(summary, str) else ""
         if not cleaned:
             return f"{TOOL_ERROR_PREFIX}finish 需要提供一两句中文说明。"
-        errors = validate_game(game_dir)
-        if errors:
-            detail = "\n".join(f"- {error}" for error in errors)
-            return (
-                f"{TOOL_ERROR_PREFIX}校验未通过，本轮尚未结束。"
-                f"请修复以下问题后再次调用 validate 或 finish：\n{detail}"
-            )
+        if state["file_changed"]:
+            errors = validate_game(game_dir)
+            if errors:
+                detail = "\n".join(f"- {error}" for error in errors)
+                return (
+                    f"{TOOL_ERROR_PREFIX}校验未通过，本轮尚未结束。"
+                    f"请修复以下问题后再次调用 validate 或 finish：\n{detail}"
+                )
         state["finish_summary"] = cleaned
         return f"已结束本轮：{cleaned}"
 

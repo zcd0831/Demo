@@ -23,6 +23,7 @@ CONFIG_ENV_VARS = (
     "APP_PASSWORD",
     "GAME_AGENT_COOKIE_SECURE",
     "GAME_AGENT_SESSION_TTL_SECONDS",
+    "GAME_AGENT_CONTEXT_WINDOW_TOKENS",
     "LLM_MODE",
     "OPENAI_BASE_URL",
     "OPENAI_API_KEY",
@@ -178,6 +179,38 @@ def test_invalid_openai_numeric_config_fails_startup(
     assert result.returncode != 0
     assert "启动失败" in result.stderr
     assert name in result.stderr
+
+
+@pytest.mark.parametrize("value", ["0", "-5", "many", "1.5"])
+def test_invalid_context_window_fails_startup(tmp_path: Path, value: str) -> None:
+    result = start_backend(
+        {
+            "GAME_AGENT_DATA_DIR": str(tmp_path / "data"),
+            "APP_PASSWORD": "correct horse battery staple",
+            "LLM_MODE": "fake",
+            "GAME_AGENT_CONTEXT_WINDOW_TOKENS": value,
+        },
+        "--check",
+    )
+
+    assert result.returncode != 0
+    assert "启动失败" in result.stderr
+    assert "GAME_AGENT_CONTEXT_WINDOW_TOKENS" in result.stderr
+
+
+def test_valid_context_window_passes_startup_check(tmp_path: Path) -> None:
+    result = start_backend(
+        {
+            "GAME_AGENT_DATA_DIR": str(tmp_path / "data"),
+            "APP_PASSWORD": "correct horse battery staple",
+            "LLM_MODE": "fake",
+            "GAME_AGENT_CONTEXT_WINDOW_TOKENS": "64000",
+        },
+        "--check",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "配置检查通过" in result.stdout
 
 
 def test_repository_root_itself_fails_as_data_dir() -> None:
