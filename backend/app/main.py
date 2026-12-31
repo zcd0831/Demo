@@ -36,6 +36,7 @@ def create_app(
         events,
         factory,
         run_timeout_seconds=run_timeout_seconds,
+        context_window_tokens=settings.context_window_tokens,
         tools_factory=tools_factory,
     )
     # 启动时收尾上次进程被杀时停在半途的 run：补失败终态并清理未配对工具调用。

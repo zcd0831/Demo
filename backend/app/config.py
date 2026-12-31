@@ -23,6 +23,8 @@ DEFAULT_LLM_MODE = "openai"
 VALID_LLM_MODES = frozenset({"fake", "openai"})
 DEFAULT_OPENAI_TEMPERATURE = 0.3
 DEFAULT_OPENAI_MAX_TOKENS = 8192
+# 模型 profile 无法识别窗口且未显式配置时的摘要预算回退值。
+DEFAULT_CONTEXT_WINDOW_TOKENS = 128_000
 
 
 class ConfigError(RuntimeError):
@@ -37,6 +39,8 @@ class Settings:
     app_password: str
     cookie_secure: bool = False
     session_ttl_seconds: int = DEFAULT_SESSION_TTL_SECONDS
+    # 显式覆盖摘要预算的模型上下文窗口；未设置时使用模型 profile 或回退值。
+    context_window_tokens: int | None = None
     llm_mode: str = DEFAULT_LLM_MODE
     openai_base_url: str = ""
     openai_api_key: str = ""
@@ -69,6 +73,7 @@ class Settings:
             app_password=values["APP_PASSWORD"],
             cookie_secure=_read_bool(values, "GAME_AGENT_COOKIE_SECURE"),
             session_ttl_seconds=_read_ttl(values),
+            context_window_tokens=_read_context_window_tokens(values),
             llm_mode=mode,
             openai_base_url=(values.get("OPENAI_BASE_URL") or "").strip(),
             openai_api_key=(values.get("OPENAI_API_KEY") or "").strip(),
@@ -177,3 +182,16 @@ def _read_max_tokens(values: Mapping[str, str]) -> int:
     if max_tokens <= 0:
         raise ConfigError("OPENAI_MAX_TOKENS 必须是正整数。")
     return max_tokens
+
+
+def _read_context_window_tokens(values: Mapping[str, str]) -> int | None:
+    raw = (values.get("GAME_AGENT_CONTEXT_WINDOW_TOKENS") or "").strip()
+    if not raw:
+        return None
+    try:
+        tokens = int(raw)
+    except ValueError as exc:
+        raise ConfigError("GAME_AGENT_CONTEXT_WINDOW_TOKENS 必须是正整数。") from exc
+    if tokens <= 0:
+        raise ConfigError("GAME_AGENT_CONTEXT_WINDOW_TOKENS 必须是正整数。")
+    return tokens
