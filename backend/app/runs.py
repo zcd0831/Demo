@@ -37,13 +37,14 @@ from .agent import (
     SYSTEM_PROMPT,
     TOOL_ERROR_PREFIX,
     MessageFactory,
+    ToolState,
     build_tool_middleware,
     build_tools,
     describe_model_error,
     normalize_game_path,
+    resolve_context_window_tokens,
 )
 from .config import (
-    DEFAULT_CONTEXT_WINDOW_TOKENS,
     DEFAULT_MAX_READ_CHARS,
     DEFAULT_MAX_TOOL_CALLS_PER_RUN,
     DEFAULT_RUN_TIMEOUT_SECONDS,
@@ -66,28 +67,7 @@ TERMINAL_EVENT_TYPES = frozenset({"run.finished", "run.failed", "run.cancelled"}
 INTERRUPTED_RUN_ERROR = "服务重启导致本轮运行中断，本轮已标记为失败；可以继续发送消息。"
 
 # 工具工厂可注入：生产使用 build_tools，测试可包一层慢工具验证取消时机。
-ToolsFactory = Callable[[Path], tuple[list, dict]]
-
-
-def resolve_context_window_tokens(model: Any, configured_tokens: int | None) -> int:
-    """按 环境变量 > 模型 profile 的 max_input_tokens > 128,000 解析窗口。"""
-    if configured_tokens is not None:
-        return configured_tokens
-    profile = getattr(model, "profile", None)
-    if isinstance(profile, dict):
-        max_input_tokens = profile.get("max_input_tokens")
-        if (
-            isinstance(max_input_tokens, int)
-            and not isinstance(max_input_tokens, bool)
-            and max_input_tokens > 0
-        ):
-            return max_input_tokens
-    logger.warning(
-        "模型 profile 无法识别 max_input_tokens，且未设置 "
-        "GAME_AGENT_CONTEXT_WINDOW_TOKENS；上下文窗口回退为 %s tokens。",
-        DEFAULT_CONTEXT_WINDOW_TOKENS,
-    )
-    return DEFAULT_CONTEXT_WINDOW_TOKENS
+ToolsFactory = Callable[[Path], tuple[list, ToolState]]
 
 
 @dataclass(slots=True)
@@ -547,7 +527,7 @@ class RunManager:
         game_dir: Path,
         agent: Any,
         messages: list,
-        tool_state: dict[str, Any],
+        tool_state: ToolState,
         cancel_waiter: asyncio.Event,
         state: dict[str, Any],
     ) -> str:

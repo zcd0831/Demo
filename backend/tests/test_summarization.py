@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import time
 from pathlib import Path
 from typing import Any
 
@@ -15,39 +14,12 @@ from pydantic import Field
 from app.agent import ScriptedChatModel
 from app.main import create_app
 from app.config import Settings
+from tests.helpers import create_game, login, send_message, wait_until_idle
 
 TEST_PASSWORD = "test-password-2f8c"
 LONG_MESSAGE = "请记住这些要求：" + "要做一个接星星的小游戏。" * 1250
 BIG_FILE_CONTENT = "x" * 7000
 SUMMARY_TEXT = "摘要标记：用户要做一个接星星的网页小游戏，已经完成了文件查看。"
-
-
-def login(client: TestClient, password: str) -> None:
-    response = client.post("/api/auth/login", json={"password": password})
-    assert response.status_code == 204
-
-
-def create_game(client: TestClient) -> str:
-    response = client.post("/api/games")
-    assert response.status_code == 201
-    return response.json()["id"]
-
-
-def send_message(client: TestClient, game_id: str, content: str) -> str:
-    response = client.post(f"/api/games/{game_id}/messages", json={"content": content})
-    assert response.status_code == 200, response.text
-    return response.json()["runId"]
-
-
-def wait_until_idle(client: TestClient, game_id: str, timeout: float = 30) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        response = client.get(f"/api/games/{game_id}")
-        assert response.status_code == 200
-        if response.json()["running"] is False:
-            return
-        time.sleep(0.02)
-    raise AssertionError(f"游戏 {game_id} 的 run 超时未结束")
 
 
 def read_events(tmp_path: Path, game_id: str) -> list[dict[str, Any]]:
@@ -271,7 +243,7 @@ def test_context_window_env_overrides_model_profile(tmp_path: Path) -> None:
 def test_unknown_profile_falls_back_to_128k_with_warning(
     tmp_path: Path, caplog: Any
 ) -> None:
-    with caplog.at_level(logging.WARNING, logger="app.runs"):
+    with caplog.at_level(logging.WARNING, logger="app.agent"):
         events, _ = run_conversation(tmp_path, long_context_script("fallback"))
 
     # 21k token 的对话低于 128,000 × 0.8 = 102,400，不应触发摘要。
@@ -279,7 +251,7 @@ def test_unknown_profile_falls_back_to_128k_with_warning(
     warnings = [
         record.getMessage()
         for record in caplog.records
-        if record.levelno == logging.WARNING and record.name == "app.runs"
+        if record.levelno == logging.WARNING and record.name == "app.agent"
     ]
     assert any(
         "GAME_AGENT_CONTEXT_WINDOW_TOKENS" in message and "128000" in message

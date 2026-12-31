@@ -8,10 +8,11 @@
 
 from __future__ import annotations
 
+import logging
 import secrets
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import TypedDict
 
 import openai
 from langchain.agents.middleware import ToolErrorMiddleware, ToolRetryMiddleware
@@ -23,9 +24,16 @@ from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
 from pydantic import Field
 
-from .config import ConfigError, DEFAULT_MAX_READ_CHARS, Settings
+from .config import (
+    ConfigError,
+    DEFAULT_CONTEXT_WINDOW_TOKENS,
+    DEFAULT_MAX_READ_CHARS,
+    Settings,
+)
 from .storage import atomic_write
 from .validation import validate_game
+
+logger = logging.getLogger(__name__)
 
 MessageFactory = Callable[[], BaseChatModel]
 
@@ -41,6 +49,13 @@ FILE_CHANGE_TOOLS = frozenset({"write_file", "edit_file", "delete_file"})
 TOOL_ERROR_PREFIX = "错误："
 # 本轮没有成功改动游戏文件时，自然结束的 run.finished 使用固定总结。
 NO_CHANGE_SUMMARY = "本轮未改动游戏文件。"
+
+
+class ToolState(TypedDict):
+    """本轮工具执行期间收集的状态：finish 小结与是否成功改动过游戏文件。"""
+
+    finish_summary: str | None
+    file_changed: bool
 
 
 def has_internal_segment(relative: str) -> bool:
@@ -63,8 +78,8 @@ SYSTEM_PROMPT = """你是「小游戏工坊」的网页小游戏制作助手，�
 4. 只操作游戏目录内的 HTML / JS / CSS 文本文件；内部文件由系统管理，工具无法读写。单个游戏的所有游戏文件累计不能超过 3MB。
 5. 游戏必须可以直接试玩：有开始、结束和重新开始，支持键盘操作，也支持触屏，画面自适应视口。
 6. 游戏状态只保存在内存里；禁止使用 localStorage、sessionStorage、cookie、fetch、WebSocket，也不要引用任何外部网络资源或 CDN（HTML 属性、CSS 的 url()/@import、JS 的 import / 动态加载等都不能指向 http(s):// 或 // 地址）。
-7. 结束前先调用 validate() 做静态校验：它会检查 index.html、基本 HTML 结构、外部资源引用，并按 <script> 的 type 做 JavaScript 语法检查（module 用 .mjs，其余用 .cjs，经 node --check）。校验失败会返回可读错误，请按提示修复后再次 validate。
-8. 一轮结束时调用 finish(summary)，summary 用一两句中文说明这一轮做了什么。finish 内部会先执行 validate，校验不通过时本轮不会结束，而是把错误返回给你继续修复；只有校验通过才会结束本轮。"""
+7. 只有本轮成功改动了游戏文件（write_file / edit_file / delete_file），结束前才必须先调用 validate() 做静态校验：它会检查 index.html、基本 HTML 结构、外部资源引用，并按 <script> 的 type 做 JavaScript 语法检查（module 用 .mjs，其余用 .cjs，经 node --check）。校验失败会返回可读错误，请按提示修复后再次 validate。
+8. 一轮结束时调用 finish(summary)，summary 用一两句中文说明这一轮做了什么。若本轮成功改动了游戏文件，finish 内部会先执行 validate，校验不通过时本轮不会结束，而是把错误返回给你继续修复；只有校验通过才会结束本轮。若本轮没有改动游戏文件（例如只是在聊天或澄清需求），不需要调用 validate()，finish 会跳过校验；也可以不调用 finish，让本轮自然结束。"""
 
 
 # 摘要中间件用默认摘要提示词单独调用一次模型；假模型据此识别摘要请求，
@@ -217,6 +232,29 @@ def build_model_factory(settings: Settings) -> MessageFactory:
     raise ConfigError(f"不支持的 LLM_MODE：{settings.llm_mode!r}。")
 
 
+def resolve_context_window_tokens(
+    model: BaseChatModel, configured_tokens: int | None
+) -> int:
+    """按 环境变量 > 模型 profile 的 max_input_tokens > 128,000 解析窗口。"""
+    if configured_tokens is not None:
+        return configured_tokens
+    profile = getattr(model, "profile", None)
+    if isinstance(profile, dict):
+        max_input_tokens = profile.get("max_input_tokens")
+        if (
+            isinstance(max_input_tokens, int)
+            and not isinstance(max_input_tokens, bool)
+            and max_input_tokens > 0
+        ):
+            return max_input_tokens
+    logger.warning(
+        "模型 profile 无法识别 max_input_tokens，且未设置 "
+        "GAME_AGENT_CONTEXT_WINDOW_TOKENS；上下文窗口回退为 %s tokens。",
+        DEFAULT_CONTEXT_WINDOW_TOKENS,
+    )
+    return DEFAULT_CONTEXT_WINDOW_TOKENS
+
+
 # 工具实现只返回业务错误字符串，不会抛异常；只有真正的瞬时 I/O 异常值得重试，
 # 确定性错误（路径越界、内容超限等）既不会抛异常也不会被重复执行。
 TRANSIENT_TOOL_ERRORS = (TimeoutError, ConnectionError)
@@ -299,10 +337,10 @@ def normalize_game_path(game_dir: Path, raw_path: str) -> str:
 
 def build_tools(
     game_dir: Path, *, max_read_chars: int = DEFAULT_MAX_READ_CHARS
-) -> tuple[list, dict[str, Any]]:
+) -> tuple[list, ToolState]:
     """构造绑定到某个游戏目录的工具，并返回供 run 收集 finish 小结的状态。"""
     game_dir = game_dir.resolve()
-    state: dict[str, Any] = {"finish_summary": None, "file_changed": False}
+    state: ToolState = {"finish_summary": None, "file_changed": False}
 
     def record_file_change() -> None:
         """成功改动文件后，之前 finish 的小结不再代表最终状态。"""

@@ -13,8 +13,6 @@ from pathlib import Path
 
 import pytest
 
-from app.config import Settings
-
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 
 # 测试进程不能继承开发者本机的配置，否则“缺失”场景会被真实值掩盖。
@@ -229,22 +227,25 @@ def test_repository_root_itself_fails_as_data_dir() -> None:
     assert "仓库" in result.stderr
 
 
-def test_run_limit_env_vars_default_when_unset(tmp_path: Path) -> None:
-    settings = Settings.from_env(
+def test_run_limit_defaults_are_reported_by_startup_check(tmp_path: Path) -> None:
+    result = start_backend(
         {
             "GAME_AGENT_DATA_DIR": str(tmp_path / "data"),
             "APP_PASSWORD": "correct horse battery staple",
             "LLM_MODE": "fake",
-        }
+        },
+        "--check",
     )
 
-    assert settings.max_read_chars == 100_000
-    assert settings.max_tool_calls_per_run == 100
-    assert settings.run_timeout_seconds == 600
+    assert result.returncode == 0, result.stderr
+    assert "配置检查通过。" in result.stdout
+    assert "单次读取字符数=100000" in result.stdout
+    assert "每轮工具调用上限=100" in result.stdout
+    assert "每轮超时秒数=600" in result.stdout
 
 
-def test_run_limit_env_vars_override_defaults(tmp_path: Path) -> None:
-    settings = Settings.from_env(
+def test_run_limit_overrides_are_reported_by_startup_check(tmp_path: Path) -> None:
+    result = start_backend(
         {
             "GAME_AGENT_DATA_DIR": str(tmp_path / "data"),
             "APP_PASSWORD": "correct horse battery staple",
@@ -252,12 +253,15 @@ def test_run_limit_env_vars_override_defaults(tmp_path: Path) -> None:
             "GAME_AGENT_MAX_READ_CHARS": "1234",
             "GAME_AGENT_MAX_TOOL_CALLS_PER_RUN": "7",
             "GAME_AGENT_RUN_TIMEOUT_SECONDS": "45",
-        }
+        },
+        "--check",
     )
 
-    assert settings.max_read_chars == 1234
-    assert settings.max_tool_calls_per_run == 7
-    assert settings.run_timeout_seconds == 45
+    assert result.returncode == 0, result.stderr
+    assert "配置检查通过。" in result.stdout
+    assert "单次读取字符数=1234" in result.stdout
+    assert "每轮工具调用上限=7" in result.stdout
+    assert "每轮超时秒数=45" in result.stdout
 
 
 def test_run_limit_env_vars_are_accepted_by_startup_check(tmp_path: Path) -> None:

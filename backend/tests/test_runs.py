@@ -25,42 +25,13 @@ from pydantic import Field
 from app.agent import ScriptedChatModel, build_fake_responses, build_tools
 from app.config import Settings
 from app.main import create_app
+from tests.helpers import create_game, login, send_message, wait_until_idle
 
 DEFAULT_MESSAGE = "做一个接星星的小游戏"
 MINIMAL_HTML = (
     "<!doctype html><html><head><title>工具中间件</title></head>"
     "<body><canvas></canvas></body></html>"
 )
-
-
-def login(client: TestClient, password: str) -> None:
-    response = client.post("/api/auth/login", json={"password": password})
-    assert response.status_code == 204
-
-
-def create_game(client: TestClient) -> str:
-    response = client.post("/api/games")
-    assert response.status_code == 201
-    return response.json()["id"]
-
-
-def send_message(client: TestClient, game_id: str, content: str) -> str:
-    response = client.post(f"/api/games/{game_id}/messages", json={"content": content})
-    assert response.status_code == 200, response.text
-    body = response.json()
-    assert isinstance(body.get("runId"), str) and body["runId"]
-    return body["runId"]
-
-
-def wait_until_idle(client: TestClient, game_id: str, timeout: float = 15) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        response = client.get(f"/api/games/{game_id}")
-        assert response.status_code == 200
-        if response.json()["running"] is False:
-            return
-        time.sleep(0.02)
-    raise AssertionError(f"游戏 {game_id} 的 run 超时未结束")
 
 
 def read_events(tmp_path: Path, game_id: str) -> list[dict[str, Any]]:

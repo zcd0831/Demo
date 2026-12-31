@@ -9,12 +9,9 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.helpers import login
+
 DEFAULT_TITLE = "未命名游戏"
-
-
-def login(client: TestClient, password: str) -> None:
-    response = client.post("/api/auth/login", json={"password": password})
-    assert response.status_code == 204
 
 
 def test_create_game_uses_default_title_and_creates_game_directory(

@@ -7,7 +7,6 @@ Agent 工具调用；断言只观察预览响应、事件与磁盘上的约定�
 from __future__ import annotations
 
 import json
-import time
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +16,7 @@ from langchain_core.messages import AIMessage
 from app.agent import ScriptedChatModel
 from app.config import Settings
 from app.main import create_app
+from tests.helpers import create_game, login, send_message, wait_until_idle
 
 INDEX_HTML = """<!doctype html>
 <html lang="zh-CN">
@@ -36,34 +36,6 @@ GAME_JS = "console.log('game ready');\n"
 MINIMAL_HTML = (
     '<!doctype html><html><head><title>t</title></head><body></body></html>'
 )
-
-
-def login(client: TestClient, password: str) -> None:
-    response = client.post("/api/auth/login", json={"password": password})
-    assert response.status_code == 204
-
-
-def create_game(client: TestClient) -> str:
-    response = client.post("/api/games")
-    assert response.status_code == 201
-    return response.json()["id"]
-
-
-def send_message(client: TestClient, game_id: str, content: str) -> str:
-    response = client.post(f"/api/games/{game_id}/messages", json={"content": content})
-    assert response.status_code == 200, response.text
-    return response.json()["runId"]
-
-
-def wait_until_idle(client: TestClient, game_id: str, timeout: float = 20) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        response = client.get(f"/api/games/{game_id}")
-        assert response.status_code == 200
-        if response.json()["running"] is False:
-            return
-        time.sleep(0.02)
-    raise AssertionError(f"游戏 {game_id} 的 run 超时未结束")
 
 
 def tool_call(name: str, args: dict[str, Any], call_id: str) -> AIMessage:

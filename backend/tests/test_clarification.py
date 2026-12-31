@@ -6,42 +6,13 @@
 
 from __future__ import annotations
 
-import time
 from typing import Any
 
-from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage, SystemMessage
 from pydantic import Field
 
 from app.agent import ScriptedChatModel
-
-
-def login(client: TestClient, password: str) -> None:
-    response = client.post("/api/auth/login", json={"password": password})
-    assert response.status_code == 204
-
-
-def create_game(client: TestClient) -> str:
-    response = client.post("/api/games")
-    assert response.status_code == 201
-    return response.json()["id"]
-
-
-def send_message(client: TestClient, game_id: str, content: str) -> str:
-    response = client.post(f"/api/games/{game_id}/messages", json={"content": content})
-    assert response.status_code == 200, response.text
-    return response.json()["runId"]
-
-
-def wait_until_idle(client: TestClient, game_id: str, timeout: float = 30) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        response = client.get(f"/api/games/{game_id}")
-        assert response.status_code == 200
-        if response.json()["running"] is False:
-            return
-        time.sleep(0.02)
-    raise AssertionError(f"游戏 {game_id} 的 run 超时未结束")
+from tests.helpers import create_game, login, send_message, wait_until_idle
 
 
 class RecordingModel(ScriptedChatModel):
@@ -81,6 +52,7 @@ def test_system_prompt_requires_clarifying_new_game_before_writing(
         wait_until_idle(client, game_id)
 
     prompt = system_prompt_from_first_call(models)
+    # 这些精确短语断言是有意的系统提示回归保护，不是对实现细节的耦合。
     assert "澄清" in prompt
     assert "新游戏" in prompt
     assert "不够明确" in prompt
@@ -109,6 +81,7 @@ def test_system_prompt_allows_skipping_clarification_and_limits_existing_game_qu
         wait_until_idle(client, game_id)
 
     prompt = system_prompt_from_first_call(models)
+    # 这些精确短语断言是有意的系统提示回归保护，不是对实现细节的耦合。
     assert "足够具体" in prompt
     assert "直接做" in prompt
     assert "修改已有游戏" in prompt
@@ -116,3 +89,28 @@ def test_system_prompt_allows_skipping_clarification_and_limits_existing_game_qu
     assert "软约束" in prompt
     assert "不是硬性拦截" in prompt
     assert "根据需求明确程度判断" in prompt
+
+
+def test_system_prompt_only_requires_validation_after_file_changes(
+    make_client, password: str
+) -> None:
+    models: list[RecordingModel] = []
+
+    def factory() -> RecordingModel:
+        model = RecordingModel(responses=[AIMessage(content="好的，我先和你聊聊需求。")])
+        models.append(model)
+        return model
+
+    with make_client(model_factory=factory) as client:
+        login(client, password)
+        game_id = create_game(client)
+        send_message(client, game_id, "我想做一个游戏")
+        wait_until_idle(client, game_id)
+
+    prompt = system_prompt_from_first_call(models)
+    # 这些精确短语断言是有意的系统提示回归保护，不是对实现细节的耦合。
+    assert "只有本轮成功改动了游戏文件" in prompt
+    assert "没有改动游戏文件" in prompt
+    assert "不需要调用 validate()" in prompt
+    assert "finish 会跳过校验" in prompt
+    assert "自然结束" in prompt

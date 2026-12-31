@@ -57,7 +57,7 @@ make install
 | `OPENAI_MODEL` | `openai` 模式必填 | 无 | 模型名，例如 `gpt-4o-mini`、`deepseek-chat`。 |
 | `OPENAI_TEMPERATURE` | 可选 | `0.3` | 采样温度，范围 0–2。 |
 | `OPENAI_MAX_TOKENS` | 可选 | `8192` | 单次模型回复的最大 token 数，正整数。 |
-| `GAME_AGENT_CONTEXT_WINDOW_TOKENS` | 可选 | 模型 profile 的 `max_input_tokens`；识别不到回退 `128000` | 应用侧摘要预算使用的模型上下文窗口（tokens），正整数。优先级：本变量 > 模型 profile 的 `max_input_tokens` > `128000`。应填写模型真实的输入窗口；填得过小会导致频繁摘要，甚至提前触及每轮工具调用上限。只影响应用自身的摘要时机，不改变模型 provider 的真实上下文窗口，也与单次回复输出上限 `OPENAI_MAX_TOKENS` 无关。 |
+| `GAME_AGENT_CONTEXT_WINDOW_TOKENS` | 可选 | 模型 profile 的 `max_input_tokens`；识别不到回退 `128000` | 应用侧摘要预算使用的模型上下文窗口（tokens），正整数。优先级：本变量 > 模型 profile 的 `max_input_tokens` > `128000`。应填写模型真实的输入窗口；填得过小会导致频繁摘要、反复压缩旧消息，摘要模型调用变多，增加成本与延迟。只影响应用自身的摘要时机，不改变模型 provider 的真实上下文窗口，也与单次回复输出上限 `OPENAI_MAX_TOKENS` 无关。 |
 | `GAME_AGENT_COOKIE_SECURE` | 可选 | `false` | 设为 `true` 时会话 cookie 带 `Secure`（HTTPS 部署应设置）。接受 `true`/`false`，也接受 `1`/`0`、`yes`/`no`、`on`/`off`。 |
 | `GAME_AGENT_SESSION_TTL_SECONDS` | 可选 | `604800`（7 天） | 会话有效期，正整数（秒）。 |
 | `GAME_AGENT_MAX_READ_CHARS` | 可选 | `100000` | `read_file` 单次读取的默认字符数与单次上限，正整数。仍支持 `offset` / `limit` 分页；文件超过单次上限时用 `offset` 继续读取。 |
@@ -78,7 +78,7 @@ make install
 
 `GAME_AGENT_CONTEXT_WINDOW_TOKENS` 只影响应用自身的摘要预算，**不会设置或改变模型 provider 的真实上下文窗口**；`OPENAI_MAX_TOKENS` 仍只是单次回复的输出上限。模型不在内置 profile 中（例如 `deepseek-chat`）时，如果不显式设置该变量，就会按 128,000 回退，而不是自动使用模型实际更大的窗口。
 
-该变量应填写模型真实的输入窗口：填得过小（或远低于模型实际窗口）会导致频繁触发摘要、压缩更多旧消息，甚至因此提前达到每轮工具调用次数上限。
+该变量应填写模型真实的输入窗口：填得过小（或远低于模型实际窗口）会导致频繁触发摘要、反复压缩旧消息，摘要模型调用变多，从而增加成本与延迟。
 
 ## 快速开始（fake 模式，无需 API key）
 
@@ -122,7 +122,7 @@ make install
 
 > `make dev` 读取 `.env` 只是本地开发的便利。手工启动后端时不会自动读取 `.env`，需要按下文“手工部署”自行导出环境变量。
 >
-> 也可以先检查配置：`cd backend && uv run python -m app --check`（需当前 shell 已导出所需变量）。它只校验配置并创建所需目录，然后退出。
+> 也可以先检查配置：`cd backend && uv run python -m app --check`（需当前 shell 已导出所需变量）。它只校验配置并创建所需目录，然后退出；通过后还会打印解析出的运行上限（单次读取字符数、每轮工具调用上限、每轮超时秒数）。
 
 ## 接入真实模型
 
@@ -145,7 +145,7 @@ make install
 
 4. 真实模型下的需求澄清与上下文窗口行为需要人工验证（自动化测试只断言系统提示与配置接线，不访问外部模型）：
    - 新建游戏后先发送一条模糊需求（例如“我想做一个游戏”），确认 Agent 先复述理解、提出 2–4 个带推荐默认值的问题且不写文件；回复“就按默认做”后再开始开发。若首条需求已具体或明确说“直接做”，应直接开工。
-   - 验证摘要时，可在长对话前把 `GAME_AGENT_CONTEXT_WINDOW_TOKENS` 设为较小值（如 `4000`），确认时间线出现 `context.summarized`；验证完请改回模型真实的输入窗口。窗口过小会导致频繁摘要，甚至提前触及每轮工具调用上限。详见上文“上下文预算与模型窗口”。
+   - 验证摘要时，可在长对话前把 `GAME_AGENT_CONTEXT_WINDOW_TOKENS` 设为较小值（如 `4000`），确认时间线出现 `context.summarized`；验证完请改回模型真实的输入窗口。窗口过小会导致频繁摘要、反复压缩旧消息，摘要模型调用变多，增加成本与延迟。详见上文“上下文预算与模型窗口”。
 
 **关于思考内容**：若模型返回思考/reasoning 字段，时间线会显示一个默认折叠的“思考”区。这是 best-effort 能力：不同 provider 返回思考内容的字段不同，`ChatOpenAI` 也只会保留标准字段；当前代码兼容 `additional_kwargs` / `response_metadata` 中的 `reasoning_content`、`reasoning`、`reasoning_text`、`thinking`，以及 `reasoning` / `thinking` 内容块，但某些端点可能完全不暴露思考内容。看不到思考不影响旁白、工具调用和游戏生成。请以 `.env` 配置的真实 provider 手工验证（自动化测试通过注入脚本化假模型验证接线，不访问外部模型）。
 
@@ -347,8 +347,8 @@ game.example.com {
 ## 开发与测试
 
 - 主要行为测试走**后端 HTTP/SSE API**：`backend/tests/` 通过 ASGI 进程内接口驱动 FastAPI 应用，并在模型接入点注入按场景脚本化的假模型（与 `LLM_MODE=fake` 使用同一替换点）；测试使用临时数据目录和固定口令，不访问外部模型或网络 API。
-- 另有少量测试辅助，不改变“以 HTTP 行为断言”的原则：`test_startup_config.py` 直接启动 `python -m app --check` 验证进程级配置失败（缺失/非法环境变量、仓库内数据目录）；取消、超时与工具错误测试通过 `create_app` 的 `tools_factory`（注入慢工具或会抛异常的工具）与 `run_timeout_seconds` 缩短等待，断言仍基于 HTTP 响应、SSE 事件与落盘文件。工具/模型工厂的字段级断言不作为测试目标。
-- 本轮相关覆盖：纯对话结束语义（自然结束的固定 summary、无改动 `finish`、只读轮次、写入后校验与删除入口）在 `test_validate.py`；澄清工作流程的系统提示在 `test_clarification.py`；摘要阈值与窗口优先级在 `test_summarization.py`；读取上限、工具调用次数与超时的环境变量生效在 `test_files.py` / `test_runs.py`；四个新变量的默认值和非法值启动失败在 `test_startup_config.py`。
+- 另有少量测试辅助，不改变“以 HTTP 行为断言”的原则：`test_startup_config.py` 直接启动 `python -m app --check` 验证进程级启动配置（缺失/非法环境变量、仓库内数据目录，以及解析出的运行上限默认值与覆盖值）；取消、超时与工具错误测试通过 `create_app` 的 `tools_factory`（注入慢工具或会抛异常的工具）与 `run_timeout_seconds` 缩短等待，断言仍基于 HTTP 响应、SSE 事件与落盘文件。工具/模型工厂的字段级断言不作为测试目标。
+- 本轮相关覆盖：纯对话结束语义（自然结束的固定 summary、无改动 `finish`、只读轮次、写入后校验与删除入口）在 `test_validate.py`；澄清工作流程与无文件改动轮次校验规则的系统提示在 `test_clarification.py`；摘要阈值与上下文窗口优先级/回退在 `test_summarization.py`；读取上限、工具调用次数与超时的行为在 `test_files.py` / `test_runs.py`；运行上限的默认值/覆盖值通过 `--check` 在 `test_startup_config.py` 中检查，四个新变量的非法值启动失败也在 `test_startup_config.py`。
 - 前端 App 级测试位于 `frontend/src/__tests__/`：渲染整个应用，只在 HTTP（`fetch`）与事件流（`EventSource`）边界换成内存假实现，用真实的 `sessionStorage` / `localStorage` 驱动刷新恢复与选中游戏恢复，断言用户可见页面与发出的请求；不启动后端或真实模型。前端不做浏览器 E2E 或像素级视觉回归，视觉改动在真实浏览器中按桌面与移动端宽度人工核对。
 - `make test` 运行后端 `pytest`、前端类型检查与前端 Vitest 测试；`make build` 验证生产构建。
 - 人工验证完整链路请用 `LLM_MODE=fake`：登录、新建、发消息、观察时间线、预览、停止/继续，全程不需要 API key；fake 模式固定一轮生成，不会展示澄清流程，澄清与上下文窗口需按真实模型说明人工验证。

@@ -2,7 +2,7 @@
 
 用法：
     python -m app          启动服务（127.0.0.1:8000）
-    python -m app --check  只校验配置并准备数据目录，随后退出
+    python -m app --check  校验配置、准备数据目录并打印运行上限，随后退出
 """
 
 from __future__ import annotations
@@ -35,6 +35,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if check_only:
         print("配置检查通过。")
+        print(
+            "运行上限："
+            f"单次读取字符数={settings.max_read_chars}，"
+            f"每轮工具调用上限={settings.max_tool_calls_per_run}，"
+            f"每轮超时秒数={settings.run_timeout_seconds}"
+        )
         return 0
 
     import uvicorn

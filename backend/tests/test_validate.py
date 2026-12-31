@@ -7,14 +7,13 @@ Agent 工具调用；断言只观察工具结果、时间线事件与运行状�
 from __future__ import annotations
 
 import json
-import time
 from pathlib import Path
 from typing import Any
 
-from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 
 from app.agent import ScriptedChatModel
+from tests.helpers import create_game, login, send_message, wait_until_idle
 
 VALID_HTML = """<!doctype html>
 <html lang="zh-CN">
@@ -27,34 +26,6 @@ VALID_HTML = """<!doctype html>
   </body>
 </html>
 """
-
-
-def login(client: TestClient, password: str) -> None:
-    response = client.post("/api/auth/login", json={"password": password})
-    assert response.status_code == 204
-
-
-def create_game(client: TestClient) -> str:
-    response = client.post("/api/games")
-    assert response.status_code == 201
-    return response.json()["id"]
-
-
-def send_message(client: TestClient, game_id: str, content: str) -> str:
-    response = client.post(f"/api/games/{game_id}/messages", json={"content": content})
-    assert response.status_code == 200, response.text
-    return response.json()["runId"]
-
-
-def wait_until_idle(client: TestClient, game_id: str, timeout: float = 30) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        response = client.get(f"/api/games/{game_id}")
-        assert response.status_code == 200
-        if response.json()["running"] is False:
-            return
-        time.sleep(0.02)
-    raise AssertionError(f"游戏 {game_id} 的 run 超时未结束")
 
 
 def tool_call(name: str, args: dict[str, Any], call_id: str) -> AIMessage:

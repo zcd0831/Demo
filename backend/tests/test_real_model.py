@@ -8,49 +8,19 @@ HTTP/SSE API 行为断言，模型通过可注入的脚本化假模型接入。
 from __future__ import annotations
 
 import json
-import time
 from pathlib import Path
 from typing import Any
 
 import httpx
 import openai
 import pytest
-from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage, AIMessageChunk
 from langchain_core.outputs import ChatGenerationChunk
 
 from app.agent import ScriptedChatModel, build_fake_responses
+from tests.helpers import create_game, login, send_message, wait_until_idle
 
-TEST_PASSWORD = "test-password-2f8c"
 DEFAULT_MESSAGE = "做一个接星星的小游戏"
-
-
-def login(client: TestClient) -> None:
-    response = client.post("/api/auth/login", json={"password": TEST_PASSWORD})
-    assert response.status_code == 204
-
-
-def create_game(client: TestClient) -> str:
-    response = client.post("/api/games")
-    assert response.status_code == 201
-    return response.json()["id"]
-
-
-def send_message(client: TestClient, game_id: str, content: str) -> str:
-    response = client.post(f"/api/games/{game_id}/messages", json={"content": content})
-    assert response.status_code == 200, response.text
-    return response.json()["runId"]
-
-
-def wait_until_idle(client: TestClient, game_id: str, timeout: float = 15) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        response = client.get(f"/api/games/{game_id}")
-        assert response.status_code == 200
-        if response.json()["running"] is False:
-            return
-        time.sleep(0.02)
-    raise AssertionError(f"游戏 {game_id} 的 run 超时未结束")
 
 
 def read_events(tmp_path: Path, game_id: str) -> list[dict[str, Any]]:
@@ -96,13 +66,13 @@ class ReasoningStreamModel(ScriptedChatModel):
 
 
 def test_model_reasoning_chunks_become_reasoning_delta_events(
-    make_client: Any, tmp_path: Path
+    make_client: Any, password: str, tmp_path: Path
 ) -> None:
     def factory() -> ReasoningStreamModel:
         return ReasoningStreamModel(responses=build_fake_responses())
 
     with make_client(model_factory=factory) as client:
-        login(client)
+        login(client, password)
         game_id = create_game(client)
         run_id = send_message(client, game_id, DEFAULT_MESSAGE)
         wait_until_idle(client, game_id)
@@ -174,6 +144,7 @@ def _timeout_error() -> Exception:
 )
 def test_model_errors_become_readable_run_failed(
     make_client: Any,
+    password: str,
     tmp_path: Path,
     error_factory: Any,
     expected: str,
@@ -183,7 +154,7 @@ def test_model_errors_become_readable_run_failed(
         return FailingModel(responses=[], error=error_factory())
 
     with make_client(model_factory=factory) as client:
-        login(client)
+        login(client, password)
         game_id = create_game(client)
         run_id = send_message(client, game_id, DEFAULT_MESSAGE)
         wait_until_idle(client, game_id)
