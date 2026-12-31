@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 
 import { createGame, logout, sendMessage } from "../api";
 import { messageOf } from "../errors";
@@ -13,6 +13,13 @@ type Props = {
   onLoggedOut: () => void;
 };
 
+const EXAMPLE_PROMPTS = [
+  "做一个贪吃蛇小游戏",
+  "做一个打砖块小游戏",
+  "做一个接星星的小游戏",
+  "做一个像素风跳跃小游戏",
+];
+
 export function HomePage({
   onGameCreated,
   onOpenWorkbench,
@@ -20,16 +27,23 @@ export function HomePage({
 }: Props) {
   const [idea, setIdea] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const loggingOutRef = useRef(false);
 
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  function applyExample(prompt: string) {
+    setIdea(prompt);
+    inputRef.current?.focus();
+  }
+
+  async function submitIdea() {
     if (submittingRef.current) return;
     const content = idea.trim();
     if (!content) return;
 
     submittingRef.current = true;
+    setSubmitting(true);
     setError(null);
     try {
       // 首屏提交是一次连续动作：先建游戏，再把想法作为第一条消息发出去，
@@ -41,7 +55,20 @@ export function HomePage({
       setError(messageOf(err, "创建游戏失败，请稍后重试。"));
     } finally {
       submittingRef.current = false;
+      setSubmitting(false);
     }
+  }
+
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void submitIdea();
+  }
+
+  function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key !== "Enter" || event.shiftKey) return;
+    if (event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    void submitIdea();
   }
 
   async function handleLogout() {
@@ -80,13 +107,16 @@ export function HomePage({
 
           <form className="home-composer" onSubmit={handleSubmit} noValidate>
             <textarea
+              ref={inputRef}
               className="home-input"
               rows={5}
               aria-label="描述你想做的网页小游戏"
               placeholder="描述你想做的网页小游戏……"
               value={idea}
               autoFocus
+              disabled={submitting}
               onChange={(event) => setIdea(event.target.value)}
+              onKeyDown={handleKeyDown}
             />
             {error ? (
               <p className="form-error home-error" role="alert">
@@ -97,12 +127,33 @@ export function HomePage({
               <button
                 type="submit"
                 className="primary-button home-start-button"
+                disabled={submitting || idea.trim().length === 0}
               >
-                开始
-                <span aria-hidden="true"> →</span>
+                {submitting ? (
+                  "创建中…"
+                ) : (
+                  <>
+                    开始
+                    <span aria-hidden="true"> →</span>
+                  </>
+                )}
               </button>
             </div>
           </form>
+
+          <div className="home-examples" aria-label="示例提示词">
+            {EXAMPLE_PROMPTS.map((prompt) => (
+              <button
+                key={prompt}
+                type="button"
+                className="home-example-button"
+                disabled={submitting}
+                onClick={() => applyExample(prompt)}
+              >
+                {prompt}
+              </button>
+            ))}
+          </div>
         </section>
       </main>
     </div>

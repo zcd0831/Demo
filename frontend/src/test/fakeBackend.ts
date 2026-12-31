@@ -14,6 +14,8 @@ export type FakeBackendOptions = {
   events?: Record<string, TimelineEvent[]>;
   /** POST /api/games 新建出的游戏 id；默认按 game-1、game-2 递增。 */
   newGameId?: string;
+  /** 在返回响应前等待测试控制的 gate，用于验证请求进行中的界面状态。 */
+  gate?: (request: RecordedRequest) => Promise<void> | void;
 };
 
 export type FakeBackend = {
@@ -91,12 +93,14 @@ export function createFakeBackend(options: FakeBackendOptions = {}): FakeBackend
     const parsed = new URL(url, "http://localhost");
     const method = (init.method ?? "GET").toUpperCase();
     const body = readBody(init);
-    requests.push({
+    const recorded: RecordedRequest = {
       method,
       path: parsed.pathname,
       search: parsed.search,
       body,
-    });
+    };
+    requests.push(recorded);
+    if (options.gate) await options.gate(recorded);
 
     const { pathname } = parsed;
 
