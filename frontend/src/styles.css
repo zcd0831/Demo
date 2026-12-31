@@ -1,28 +1,10 @@
-:root {
-  color-scheme: light;
-  --ink: #1d2a22;
-  --ink-soft: #445148;
-  --muted: #758074;
-  --paper: #f3efe5;
-  --paper-soft: #faf7ef;
-  --panel: #fffdf8;
-  --line: #ded7c8;
-  --line-strong: #c8bfad;
-  --accent: #2f6b4f;
-  --accent-strong: #234f3a;
-  --accent-soft: #e4efe7;
-  --danger: #b3402f;
-  --shadow: 0 22px 60px rgba(34, 45, 35, 0.12);
-  font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC",
-    "Source Han Sans SC", system-ui, -apple-system, "Segoe UI", sans-serif;
-  font-synthesis: none;
-  text-rendering: optimizeLegibility;
-  -webkit-font-smoothing: antialiased;
-}
-
 /* ---------- Atoms 方向浅色设计变量 ---------- */
 /* 首页、登录页与工作台统一使用这一组浅色设计变量。 */
 :root {
+  color-scheme: light;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
   --ga-bg: #f6f7f9;
   --ga-bg-subtle: #eef0f4;
   --ga-card: #ffffff;
@@ -67,8 +49,9 @@ body,
 
 body {
   margin: 0;
-  background: var(--paper);
-  color: var(--ink);
+  background: var(--ga-bg);
+  color: var(--ga-ink);
+  font-family: var(--ga-font-sans);
 }
 
 h1,
@@ -93,99 +76,114 @@ button:disabled {
 }
 
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--ga-accent);
   outline-offset: 2px;
 }
 
 /* ---------- 通用按钮 ---------- */
 
+/* 结构属性（display/gap/对齐）由各页面共享，只在这里定义一次。 */
 .primary-button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  border: 1px solid var(--accent);
-  border-radius: 10px;
+  border: 1px solid var(--ga-accent);
+  border-radius: var(--ga-radius-md);
   padding: 10px 18px;
-  background: var(--accent);
-  color: #fffdf8;
+  background: var(--ga-accent);
+  color: #ffffff;
   font-weight: 600;
-  letter-spacing: 0.02em;
+  letter-spacing: 0;
   transition:
-    background-color 0.15s ease,
-    border-color 0.15s ease;
+    background-color var(--ga-transition),
+    border-color var(--ga-transition),
+    color var(--ga-transition),
+    box-shadow var(--ga-transition);
 }
 
 .primary-button:hover:not(:disabled) {
-  background: var(--accent-strong);
-  border-color: var(--accent-strong);
+  border-color: var(--ga-accent-strong);
+  background: var(--ga-accent-strong);
 }
 
 .primary-button:disabled {
-  border-color: #b7c1b9;
-  background: #b7c1b9;
-  color: #f7f7f4;
+  border-color: #e6e7ee;
+  background: #eceef5;
+  color: #a0a2b3;
 }
 
 .ghost-button {
   flex: 0 0 auto;
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--ga-line);
   border-radius: 999px;
-  padding: 8px 16px;
-  background: transparent;
-  color: var(--ink-soft);
-  font-size: 13px;
+  padding: 9px 16px;
+  background: var(--ga-card);
+  color: var(--ga-ink-soft);
+  font-size: 14px;
   transition:
-    background-color 0.15s ease,
-    color 0.15s ease;
+    background-color var(--ga-transition),
+    border-color var(--ga-transition),
+    color var(--ga-transition);
 }
 
 .ghost-button:hover:not(:disabled) {
-  background: var(--paper-soft);
-  color: var(--ink);
+  border-color: var(--ga-line-strong);
+  background: var(--ga-bg-subtle);
+  color: var(--ga-ink);
 }
 
 .ghost-button:disabled {
-  color: var(--muted);
+  color: var(--ga-faint);
 }
 
 .small-button {
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--ga-line-strong);
   border-radius: 8px;
   padding: 6px 10px;
-  background: var(--panel);
-  color: var(--ink-soft);
+  background: var(--ga-card);
+  color: var(--ga-ink-soft);
   font-size: 12px;
+  transition:
+    background-color var(--ga-transition),
+    border-color var(--ga-transition),
+    color var(--ga-transition);
 }
 
 .small-button:hover:not(:disabled) {
-  background: var(--paper-soft);
+  border-color: var(--ga-line-strong);
+  background: var(--ga-bg-subtle);
+  color: var(--ga-ink);
 }
 
 .small-button:disabled {
-  border-color: var(--line);
-  background: #faf7f0;
-  color: #a6ada6;
+  border-color: var(--ga-line);
+  background: var(--ga-card-muted);
+  color: var(--ga-faint);
 }
 
 .stop-button {
-  border: 1px solid #e0b9a8;
+  border: 1px solid var(--ga-warn-border);
   border-radius: 8px;
   padding: 5px 12px;
-  background: #fff6f1;
-  color: #a34d2c;
+  background: var(--ga-warn-soft);
+  color: var(--ga-warn);
   font-size: 12px;
   font-weight: 600;
+  transition:
+    background-color var(--ga-transition),
+    border-color var(--ga-transition),
+    color var(--ga-transition);
 }
 
 .stop-button:hover:not(:disabled) {
-  background: #fdeae0;
+  background: #ffeccf;
 }
 
 .stop-button:disabled {
-  border-color: var(--line);
-  background: #faf7f0;
-  color: #a6ada6;
+  border-color: var(--ga-line);
+  background: var(--ga-card-muted);
+  color: var(--ga-faint);
 }
 
 /* ---------- 启动加载 ---------- */
@@ -307,31 +305,6 @@ button:disabled {
 .login-page .form-error {
   color: var(--ga-danger);
   font-size: 13px;
-}
-
-.login-page .primary-button {
-  border: 1px solid var(--ga-accent);
-  border-radius: var(--ga-radius-md);
-  background: var(--ga-accent);
-  color: #ffffff;
-  font-weight: 600;
-  letter-spacing: 0;
-  transition:
-    background-color var(--ga-transition),
-    border-color var(--ga-transition),
-    color var(--ga-transition),
-    box-shadow var(--ga-transition);
-}
-
-.login-page .primary-button:hover:not(:disabled) {
-  border-color: var(--ga-accent-strong);
-  background: var(--ga-accent-strong);
-}
-
-.login-page .primary-button:disabled {
-  border-color: #e6e7ee;
-  background: #eceef5;
-  color: #a0a2b3;
 }
 
 .login-page .login-submit {
@@ -486,31 +459,6 @@ button:disabled {
   justify-content: flex-end;
 }
 
-.home-page .primary-button {
-  border: 1px solid var(--ga-accent);
-  border-radius: var(--ga-radius-md);
-  background: var(--ga-accent);
-  color: #ffffff;
-  font-weight: 600;
-  letter-spacing: 0;
-  transition:
-    background-color var(--ga-transition),
-    border-color var(--ga-transition),
-    color var(--ga-transition),
-    box-shadow var(--ga-transition);
-}
-
-.home-page .primary-button:hover:not(:disabled) {
-  border-color: var(--ga-accent-strong);
-  background: var(--ga-accent-strong);
-}
-
-.home-page .primary-button:disabled {
-  border-color: #e6e7ee;
-  background: #eceef5;
-  color: #a0a2b3;
-}
-
 .home-page .home-start-button {
   min-width: 112px;
   padding: 12px 26px;
@@ -551,29 +499,6 @@ button:disabled {
 .home-page .user-menu {
   position: relative;
   flex: 0 0 auto;
-}
-
-.home-page .ghost-button {
-  border: 1px solid var(--ga-line);
-  border-radius: 999px;
-  padding: 9px 16px;
-  background: var(--ga-card);
-  color: var(--ga-ink-soft);
-  font-size: 14px;
-  transition:
-    background-color var(--ga-transition),
-    border-color var(--ga-transition),
-    color var(--ga-transition);
-}
-
-.home-page .ghost-button:hover:not(:disabled) {
-  border-color: var(--ga-line-strong);
-  background: var(--ga-bg-subtle);
-  color: var(--ga-ink);
-}
-
-.home-page .ghost-button:disabled {
-  color: var(--ga-faint);
 }
 
 .home-page .user-menu-trigger {
@@ -780,120 +705,22 @@ button:disabled {
   letter-spacing: 0.01em;
 }
 
-.workbench .ghost-button {
-  flex: 0 0 auto;
-  border: 1px solid var(--ga-line);
-  border-radius: 999px;
-  padding: 9px 16px;
-  background: var(--ga-card);
-  color: var(--ga-ink-soft);
-  font-size: 14px;
-  transition:
-    background-color var(--ga-transition),
-    border-color var(--ga-transition),
-    color var(--ga-transition);
-}
-
-.workbench .ghost-button:hover:not(:disabled) {
-  border-color: var(--ga-line-strong);
-  background: var(--ga-bg-subtle);
-  color: var(--ga-ink);
-}
-
-.workbench .ghost-button:disabled {
-  color: var(--ga-faint);
-}
-
-.workbench .primary-button {
-  border: 1px solid var(--ga-accent);
-  border-radius: var(--ga-radius-md);
-  background: var(--ga-accent);
-  color: #ffffff;
-  font-weight: 600;
-  letter-spacing: 0;
-  transition:
-    background-color var(--ga-transition),
-    border-color var(--ga-transition),
-    color var(--ga-transition),
-    box-shadow var(--ga-transition);
-}
-
-.workbench .primary-button:hover:not(:disabled) {
-  border-color: var(--ga-accent-strong);
-  background: var(--ga-accent-strong);
-}
-
-.workbench .primary-button:disabled {
-  border-color: #e6e7ee;
-  background: #eceef5;
-  color: #a0a2b3;
-}
-
-.workbench .small-button {
-  border: 1px solid var(--ga-line-strong);
-  border-radius: 8px;
-  padding: 6px 10px;
-  background: var(--ga-card);
-  color: var(--ga-ink-soft);
-  font-size: 12px;
-  transition:
-    background-color var(--ga-transition),
-    border-color var(--ga-transition),
-    color var(--ga-transition);
-}
-
-.workbench .small-button:hover:not(:disabled) {
-  border-color: var(--ga-line-strong);
-  background: var(--ga-bg-subtle);
-  color: var(--ga-ink);
-}
-
-.workbench .small-button:disabled {
-  border-color: var(--ga-line);
-  background: var(--ga-card-muted);
-  color: var(--ga-faint);
-}
-
-.workbench .small-button.rename-save {
+.small-button.rename-save {
   border-color: var(--ga-accent);
   background: var(--ga-accent);
   color: #ffffff;
 }
 
-.workbench .small-button.rename-save:hover:not(:disabled) {
+.small-button.rename-save:hover:not(:disabled) {
   border-color: var(--ga-accent-strong);
   background: var(--ga-accent-strong);
   color: #ffffff;
 }
 
-.workbench .small-button.rename-save:disabled {
+.small-button.rename-save:disabled {
   border-color: #e6e7ee;
   background: #eceef5;
   color: #a0a2b3;
-}
-
-.workbench .stop-button {
-  border: 1px solid var(--ga-warn-border);
-  border-radius: 8px;
-  padding: 5px 12px;
-  background: var(--ga-warn-soft);
-  color: var(--ga-warn);
-  font-size: 12px;
-  font-weight: 600;
-  transition:
-    background-color var(--ga-transition),
-    border-color var(--ga-transition),
-    color var(--ga-transition);
-}
-
-.workbench .stop-button:hover:not(:disabled) {
-  background: #ffeccf;
-}
-
-.workbench .stop-button:disabled {
-  border-color: var(--ga-line);
-  background: var(--ga-card-muted);
-  color: var(--ga-faint);
 }
 
 .workbench .field-label {
