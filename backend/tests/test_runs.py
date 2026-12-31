@@ -308,7 +308,10 @@ def test_sse_pushes_live_events_in_order_with_matching_ids(
         assert response.status_code == 200
         assert response.headers["content-type"].startswith("text/event-stream")
         run_id = send_message(client, game_id, DEFAULT_MESSAGE)
+        first_line: str | None = None
         for line in response.iter_lines():
+            if first_line is None:
+                first_line = line
             if line.startswith("id: "):
                 event_ids.append(int(line[4:]))
             elif line.startswith("data: "):
@@ -322,6 +325,8 @@ def test_sse_pushes_live_events_in_order_with_matching_ids(
     assert received[-1]["type"] == "run.finished"
     assert [event["seq"] for event in received] == list(range(1, len(received) + 1))
     assert event_ids == [event["seq"] for event in received]
+    # 建连后先发注释帧，反向代理/浏览器无需等业务事件即可完成连接建立。
+    assert first_line == ": connected"
     # 推送内容与落盘的 events.jsonl 一致，且 run.finished 是最后一个事件。
     assert received == read_events(tmp_path, game_id)
 

@@ -811,6 +811,10 @@ def create_runs_router(
             last_seq = (
                 replay_from if replay_from is not None else events.last_seq(game_id)
             )
+            # 空游戏的流没有业务事件可发。先发一个注释帧，让浏览器和反向代理
+            # 不必等到下一条业务事件才拿到响应体/触发 EventSource.onopen。
+            yield ": connected\n\n"
+            last_heartbeat = time.monotonic()
             while True:
                 if await request.is_disconnected():
                     return
@@ -820,6 +824,10 @@ def create_runs_router(
                         f"id: {event['seq']}\n"
                         f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
                     )
+                if time.monotonic() - last_heartbeat >= 15:
+                    # 定期的心跳注释帧可以防止空闲连接被代理/浏览器回收。
+                    yield ": keepalive\n\n"
+                    last_heartbeat = time.monotonic()
                 await asyncio.sleep(0.05)
 
         return StreamingResponse(

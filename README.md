@@ -247,6 +247,32 @@ server {
 - `/preview` 路由本身不要求登录（沙箱 iframe 的子资源请求不会携带会话 cookie），它依赖随机不可猜的 `gameId` 与目录约束来保护数据；因此不要直接暴露后端，也不要把 `/api` 或 `/preview` 指向其他不受控服务。
 - Caddy 可用 `reverse_proxy` 做同样的分流；请确认代理对 `text/event-stream` 关闭缓冲或即时刷新。
 
+Caddy 的等价配置示例（注意把 `encode` 只放在静态文件 handle 里，不要套到 `/api` 上；`flush_interval -1` 明确关闭代理缓冲）：
+
+```caddy
+game.example.com {
+    root * /srv/game-agent/frontend/dist
+
+    handle /api/* {
+        reverse_proxy 127.0.0.1:8000 {
+            flush_interval -1
+        }
+    }
+
+    handle /preview/* {
+        reverse_proxy 127.0.0.1:8000
+    }
+
+    handle {
+        encode zstd gzip
+        try_files {path} /index.html
+        file_server
+    }
+}
+```
+
+如果时间线停在“正在连接事件流”，先在浏览器 DevTools 查看 `/api/games/<id>/stream` 请求是否已经拿到 `200` 与 `content-type: text/event-stream` 响应头：若没有响应头，通常是反向代理或外层网关在缓冲；检查 Caddyfile 中是否把 `encode` 套到了 `/api`、是否设置了 `response_buffers`，以及 Caddy 前面是否还有另一层代理。若响应头已经到达，则不是代理缓冲问题，再检查浏览器端的 EventSource 与前端构建版本。
+
 ### 5. HTTPS 与会话 cookie
 
 通过 HTTPS 访问时，将会话 cookie 设为 `Secure`：设置 `GAME_AGENT_COOKIE_SECURE=true`（推荐），或由反向代理转发 `X-Forwarded-Proto: https` 让服务自动识别。设置 `true` 后如果仍用纯 HTTP 登录，浏览器不会回传 cookie，表现为登录后立刻又回到登录页。
