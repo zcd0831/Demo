@@ -21,6 +21,8 @@ import { PreviewPanel } from "./PreviewPanel";
 
 type Props = {
   onLoggedOut: () => void;
+  /** 从首页新建游戏进入时，优先选中的游戏；通过其它入口进入时为空。 */
+  initialSelectedGameId?: string | null;
 };
 
 const EMPTY_EVENTS: TimelineEvent[] = [];
@@ -49,7 +51,7 @@ function storeSelection(gameId: string | null): void {
   }
 }
 
-export function Workbench({ onLoggedOut }: Props) {
+export function Workbench({ onLoggedOut, initialSelectedGameId = null }: Props) {
   const [busy, setBusy] = useState(false);
   const [games, setGames] = useState<Game[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -60,6 +62,8 @@ export function Workbench({ onLoggedOut }: Props) {
   const mobileGamesRef = useRef<HTMLDetailsElement>(null);
   const settledEventsRef = useRef<Set<string>>(new Set());
   const storedSelectionRef = useRef<string | null>(readStoredSelection());
+  // 只在进入工作台时取一次：之后沿用工作台自己的选中持久化规则。
+  const preferredSelectionRef = useRef<string | null>(initialSelectedGameId);
 
   const stream = useGameStream(selectedId);
   const streamMatches = stream.gameId === selectedId;
@@ -77,10 +81,15 @@ export function Workbench({ onLoggedOut }: Props) {
       .then((loaded) => {
         if (cancelled) return;
         setGames(loaded);
-        // 恢复上次选中的游戏；它已被删除时退回列表第一个。
+        // 优先选中调用方指定的游戏（从首页新建时），否则恢复上次选中的游戏；
+        // 两者都已失效时退回列表第一个。
         setSelectedId((current) => {
           if (current && loaded.some((game) => game.id === current)) {
             return current;
+          }
+          const preferred = preferredSelectionRef.current;
+          if (preferred && loaded.some((game) => game.id === preferred)) {
+            return preferred;
           }
           const stored = storedSelectionRef.current;
           if (stored && loaded.some((game) => game.id === stored)) {

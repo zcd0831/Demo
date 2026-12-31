@@ -272,6 +272,96 @@ button:disabled {
   text-align: center;
 }
 
+/* ---------- 首页 ---------- */
+
+.home-page {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding: 40px 20px;
+  background: var(--paper);
+}
+
+.home-hero {
+  width: min(720px, 100%);
+  text-align: center;
+}
+
+.home-title {
+  font-size: clamp(30px, 5vw, 48px);
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 0.02em;
+}
+
+.home-subtitle {
+  margin-top: 14px;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1.7;
+}
+
+.home-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 30px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+  text-align: left;
+}
+
+.home-input {
+  width: 100%;
+  min-height: 132px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #fffdf8;
+  line-height: 1.7;
+  resize: vertical;
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.home-input::placeholder {
+  color: #a4aba3;
+}
+
+.home-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(47, 107, 79, 0.16);
+}
+
+.home-error {
+  margin: 0;
+}
+
+.home-composer-footer {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.home-start-button {
+  min-width: 104px;
+}
+
+@media (max-width: 480px) {
+  .home-page {
+    padding: 28px 16px;
+  }
+
+  .home-composer {
+    padding: 12px;
+  }
+}
+
 /* ---------- 工作台 ---------- */
 
 .workbench {
