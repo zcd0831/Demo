@@ -14,9 +14,11 @@ import {
 } from "../api";
 import { messageOf } from "../errors";
 import { isTerminalRunEventType } from "../events";
+import { readStoredValue, writeStoredValue } from "../storage";
 import { useGameStream } from "../useGameStream";
 import { BrandMark } from "./BrandMark";
 import { ChatPanel } from "./ChatPanel";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { GameListPanel } from "./GameListPanel";
 import { PreviewPanel } from "./PreviewPanel";
 
@@ -24,6 +26,8 @@ type Props = {
   onLoggedOut: () => void;
   /** 点击品牌返回首页。 */
   onHome: () => void;
+  /** 游戏列表加载失败时无法展示工作台内容，交由应用壳回退首页。 */
+  onLoadFailed: () => void;
   /** 从首页新建游戏进入时，优先选中的游戏；通过其它入口进入时为空。 */
   initialSelectedGameId?: string | null;
 };
@@ -34,29 +38,10 @@ const EMPTY_EVENTS: TimelineEvent[] = [];
 // 无法读写宿主存储，不违反预览隔离约定。
 const SELECTED_GAME_KEY = "game-agent:selected-game";
 
-function readStoredSelection(): string | null {
-  try {
-    return window.localStorage.getItem(SELECTED_GAME_KEY);
-  } catch {
-    return null;
-  }
-}
-
-function storeSelection(gameId: string | null): void {
-  try {
-    if (gameId) {
-      window.localStorage.setItem(SELECTED_GAME_KEY, gameId);
-    } else {
-      window.localStorage.removeItem(SELECTED_GAME_KEY);
-    }
-  } catch {
-    // 隐私模式或禁用存储时忽略：只是少一次恢复，不影响当前操作。
-  }
-}
-
 export function Workbench({
   onLoggedOut,
   onHome,
+  onLoadFailed,
   initialSelectedGameId = null,
 }: Props) {
   const [busy, setBusy] = useState(false);
@@ -66,9 +51,13 @@ export function Workbench({
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [previewRevision, setPreviewRevision] = useState(0);
+  // 删除前先确认：保存待删除的游戏，由确认对话框决定是否真正发出 DELETE。
+  const [pendingDelete, setPendingDelete] = useState<Game | null>(null);
   const mobileGamesRef = useRef<HTMLDetailsElement>(null);
   const settledEventsRef = useRef<Set<string>>(new Set());
-  const storedSelectionRef = useRef<string | null>(readStoredSelection());
+  const storedSelectionRef = useRef<string | null>(
+    readStoredValue("local", SELECTED_GAME_KEY),
+  );
   // 只在进入工作台时取一次：之后沿用工作台自己的选中持久化规则。
   const preferredSelectionRef = useRef<string | null>(initialSelectedGameId);
 
@@ -105,8 +94,11 @@ export function Workbench({
           return loaded[0]?.id ?? null;
         });
       })
-      .catch((err: unknown) => {
-        if (!cancelled) setError(messageOf(err, "无法加载游戏列表。"));
+      .catch(() => {
+        if (cancelled) return;
+        // 拿不到游戏列表就没有可展示的工作台内容：不展示未授权/半成品
+        // 页面，交由应用壳回退到首页（会话存储无效时也走这条兜底）。
+        onLoadFailed();
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -114,12 +106,12 @@ export function Workbench({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [onLoadFailed]);
 
   useEffect(() => {
     if (!selectedId) return;
     storedSelectionRef.current = selectedId;
-    storeSelection(selectedId);
+    writeStoredValue("local", SELECTED_GAME_KEY, selectedId);
   }, [selectedId]);
 
   // 时间线加载完成或 SSE 重连成功后，向后端确认一次 running，
@@ -207,6 +199,18 @@ export function Workbench({
     setError(null);
   }
 
+  function requestDelete(game: Game) {
+    setPendingDelete(game);
+  }
+
+  function handleConfirmDelete() {
+    const target = pendingDelete;
+    if (!target) return;
+    // 确认后与原来的浏览器 confirm 一样立即关闭对话框，再异步删除。
+    setPendingDelete(null);
+    void handleDelete(target.id);
+  }
+
   async function handleDelete(id: string) {
     try {
       await deleteGame(id);
@@ -277,7 +281,7 @@ export function Workbench({
     onSelect: handleSelect,
     onCreate: handleCreate,
     onRename: handleRename,
-    onDelete: handleDelete,
+    onDeleteRequest: requestDelete,
   };
 
   return (
@@ -339,6 +343,16 @@ export function Workbench({
           />
         </section>
       </main>
+
+      {pendingDelete ? (
+        <ConfirmDialog
+          title="删除游戏"
+          description={`确定删除「${pendingDelete.title}」吗？游戏文件会一并删除，无法恢复。`}
+          confirmLabel="删除"
+          onConfirm={handleConfirmDelete}
+          onCancel={() => setPendingDelete(null)}
+        />
+      ) : null}
     </div>
   );
 }

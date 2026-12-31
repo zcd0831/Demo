@@ -13,6 +13,7 @@
 - **文件系统持久化**：无数据库；游戏、消息状态与时间线事件都按游戏保存在数据目录中，重启后仍在。
 - **静态校验门禁**：结束前执行 `validate()`，检查入口、HTML 结构、外部资源引用，并用 `node --check` 检查 JS 语法；`finish` 只有在校验通过后才结束本轮。
 - **运行边界**：每轮最多 50 次工具调用、最长 120 秒；可随时停止。同一游戏同时只允许一个 run，不同游戏可并行。
+- **首页入口**：登录后先进入浅色首页，输入想法即可创建新游戏并进入工作台；右上角“我的”可回到工作台或退出登录。首页与工作台之间不引入 URL 路由，刷新后按会话级存储恢复停留页面（存储不可用或工作台游戏列表加载失败时回到首页）。
 - **模型模式**：`LLM_MODE=openai` 通过 `ChatOpenAI` 调用 OpenAI 兼容接口；`LLM_MODE=fake` 使用脚本化假模型，无需 API key，适合演示和测试。
 
 ## 前置条件
@@ -132,7 +133,7 @@ make install
 | --- | --- |
 | `make install` | 安装后端（`uv sync`）与前端（`pnpm install --frozen-lockfile`）依赖。 |
 | `make dev` | 安装依赖后同时启动后端与前端开发服务器；退出时清理两个进程。 |
-| `make test` | 安装依赖后运行后端 `pytest` 与前端 `tsc --noEmit` 类型检查。 |
+| `make test` | 安装依赖后运行后端 `pytest`、前端 `tsc --noEmit` 类型检查与前端 Vitest 测试。 |
 | `make build` | 安装依赖后运行前端类型检查与 `vite build`，产物在 `frontend/dist/`。 |
 
 前端开发服务器把 `/api` 与 `/preview` 代理到 `http://127.0.0.1:8000`；部署时由同源反向代理接管。
@@ -294,7 +295,7 @@ game.example.com {
 - **不做无头浏览器运行时校验**：`validate()` 只做静态检查（入口、HTML 结构、外部引用、`node --check` 语法检查），不执行游戏，也不保证自动修复运行期逻辑错误。
 - **Agent 权限受限**：没有 shell、包安装或联网能力，只能通过受限的文件工具操作当前游戏目录。
 - **重启不恢复进行中的 run**：服务重启后会把被中断的 run 补记为失败；登录态同样不会恢复。已完成的文件、消息和事件保留。
-- **无浏览器 E2E 测试**：前端只做类型检查与构建；后端主要行为测试走 HTTP/SSE API，另有进程级启动配置测试与取消/超时测试所需的慢工具、超时注入等测试辅助。
+- **无浏览器 E2E 测试**：前端有基于 Vitest + jsdom + Testing Library 的 App 级测试 seam，`make test` 会运行前端测试；视觉样式以真实浏览器在桌面和移动端宽度下人工核对，不做浏览器 E2E 或像素级视觉回归。后端主要行为测试走 HTTP/SSE API，另有进程级启动配置测试与取消/超时测试所需的慢工具、超时注入等测试辅助。
 - **无自动清理**：不自动清理数据目录，也不压缩事件日志。
 - **不提供部署产物**：仓库不包含 Dockerfile、docker-compose、systemd、nginx 配置或自动部署脚本，只有本文的手工部署说明。
 - **无游戏市场能力**：没有分享、排行榜、协作、评论、审核或模型自动分类等功能。
@@ -303,8 +304,8 @@ game.example.com {
 
 - 主要行为测试走**后端 HTTP/SSE API**：`backend/tests/` 通过 ASGI 进程内接口驱动 FastAPI 应用，并在模型接入点注入按场景脚本化的假模型（与 `LLM_MODE=fake` 使用同一替换点）；测试使用临时数据目录和固定口令，不访问外部模型或网络 API。
 - 另有少量测试辅助，不改变“以 HTTP 行为断言”的原则：`test_startup_config.py` 直接启动 `python -m app --check` 验证进程级配置失败（缺失/非法环境变量、仓库内数据目录）；取消、超时与工具错误测试通过 `create_app` 的 `tools_factory`（注入慢工具或会抛异常的工具）与 `run_timeout_seconds` 缩短等待，断言仍基于 HTTP 响应、SSE 事件与落盘文件。工具/模型工厂的字段级断言不作为测试目标。
-- 前端只跑 `pnpm typecheck` 与 `make build`，不设前端测试 seam，也不做浏览器 E2E。
-- `make test` 运行后端 `pytest` 与前端类型检查；`make build` 验证生产构建。
+- 前端 App 级测试位于 `frontend/src/__tests__/`：渲染整个应用，只在 HTTP（`fetch`）与事件流（`EventSource`）边界换成内存假实现，用真实的 `sessionStorage` / `localStorage` 驱动刷新恢复与选中游戏恢复，断言用户可见页面与发出的请求；不启动后端或真实模型。前端不做浏览器 E2E 或像素级视觉回归，视觉改动在真实浏览器中按桌面与移动端宽度人工核对。
+- `make test` 运行后端 `pytest`、前端类型检查与前端 Vitest 测试；`make build` 验证生产构建。
 - 人工验证完整链路请用 `LLM_MODE=fake`：登录、新建、发消息、观察时间线、预览、停止/继续，全程不需要 API key。
 - `.env` 已在 `.gitignore` 中；数据目录必须位于仓库外，且没有为它设置忽略规则。不要把密钥、数据目录或构建产物提交到版本库。
 
@@ -316,7 +317,8 @@ game.example.com {
 │   ├── app/            # FastAPI 应用、Agent 接入点、文件工具、校验、事件与运行管理
 │   └── tests/          # HTTP/SSE API 测试
 ├── frontend/
-│   ├── src/            # React + TypeScript 工作台
+│   ├── src/            # React + TypeScript 首页、登录页与工作台
+│   ├── src/__tests__/  # 前端 App 级测试
 │   └── vite.config.ts  # 开发时代理 /api 与 /preview
 ├── scripts/dev.sh      # make dev 的启动脚本，读取 .env 并同时启动前后端
 ├── Makefile

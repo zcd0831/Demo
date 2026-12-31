@@ -15,22 +15,33 @@
   --ga-faint: #a0a0ae;
   --ga-line: #e8e8ef;
   --ga-line-strong: #d6d7e0;
+  --ga-disabled-border: #e6e7ee;
+  --ga-disabled-bg: #eceef5;
+  --ga-disabled-ink: #a0a2b3;
   --ga-accent: #4f5bff;
   --ga-accent-strong: #3c47e0;
   --ga-accent-soft: #eef0ff;
   --ga-danger: #d92d20;
   --ga-danger-soft: #fef3f2;
   --ga-danger-border: #f4c7c3;
+  --ga-danger-strong: #b42318;
   --ga-warn: #9a6700;
   --ga-warn-soft: #fff5e5;
   --ga-warn-border: #f2d9a8;
+  --ga-warn-soft-hover: #ffeccf;
+  --ga-warn-indicator: #d9a23b;
   --ga-accent-border: #c9cdf7;
+  --ga-on-accent: #ffffff;
+  --ga-on-accent-muted: rgba(255, 255, 255, 0.72);
+  --ga-focus-ring: rgba(79, 91, 255, 0.14);
+  --ga-focus-ring-soft: rgba(79, 91, 255, 0.12);
   --ga-radius-sm: 10px;
   --ga-radius-md: 14px;
   --ga-radius-lg: 20px;
   --ga-radius-xl: 26px;
   --ga-shadow: 0 18px 48px rgba(22, 22, 26, 0.08);
   --ga-shadow-menu: 0 12px 32px rgba(22, 22, 26, 0.12);
+  --ga-overlay: rgba(22, 22, 26, 0.34);
   --ga-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
     "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC",
     sans-serif;
@@ -92,7 +103,7 @@ button:disabled {
   border-radius: var(--ga-radius-md);
   padding: 10px 18px;
   background: var(--ga-accent);
-  color: #ffffff;
+  color: var(--ga-on-accent);
   font-weight: 600;
   letter-spacing: 0;
   transition:
@@ -108,9 +119,37 @@ button:disabled {
 }
 
 .primary-button:disabled {
-  border-color: #e6e7ee;
-  background: #eceef5;
-  color: #a0a2b3;
+  border-color: var(--ga-disabled-border);
+  background: var(--ga-disabled-bg);
+  color: var(--ga-disabled-ink);
+}
+
+.danger-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--ga-danger);
+  border-radius: var(--ga-radius-sm);
+  padding: 9px 18px;
+  background: var(--ga-danger);
+  color: var(--ga-on-accent);
+  font-size: 13px;
+  font-weight: 600;
+  transition:
+    background-color var(--ga-transition),
+    border-color var(--ga-transition),
+    color var(--ga-transition);
+}
+
+.danger-button:hover:not(:disabled) {
+  border-color: var(--ga-danger-strong);
+  background: var(--ga-danger-strong);
+}
+
+.danger-button:disabled {
+  border-color: var(--ga-disabled-border);
+  background: var(--ga-disabled-bg);
+  color: var(--ga-disabled-ink);
 }
 
 .ghost-button {
@@ -177,7 +216,7 @@ button:disabled {
 }
 
 .stop-button:hover:not(:disabled) {
-  background: #ffeccf;
+  background: var(--ga-warn-soft-hover);
 }
 
 .stop-button:disabled {
@@ -299,7 +338,7 @@ button:disabled {
 .login-page .text-input:focus {
   outline: none;
   border-color: var(--ga-accent);
-  box-shadow: 0 0 0 4px rgba(79, 91, 255, 0.14);
+  box-shadow: 0 0 0 4px var(--ga-focus-ring);
 }
 
 .login-page .form-error {
@@ -415,7 +454,7 @@ button:disabled {
 .home-composer:focus-within {
   border-color: var(--ga-accent);
   box-shadow:
-    0 0 0 4px rgba(79, 91, 255, 0.12),
+    0 0 0 4px var(--ga-focus-ring-soft),
     var(--ga-shadow);
 }
 
@@ -487,7 +526,7 @@ button:disabled {
 }
 
 .home-example-button:hover:not(:disabled) {
-  border-color: #c9cdf7;
+  border-color: var(--ga-accent-border);
   background: var(--ga-accent-soft);
   color: var(--ga-accent-strong);
 }
@@ -708,19 +747,19 @@ button:disabled {
 .small-button.rename-save {
   border-color: var(--ga-accent);
   background: var(--ga-accent);
-  color: #ffffff;
+  color: var(--ga-on-accent);
 }
 
 .small-button.rename-save:hover:not(:disabled) {
   border-color: var(--ga-accent-strong);
   background: var(--ga-accent-strong);
-  color: #ffffff;
+  color: var(--ga-on-accent);
 }
 
 .small-button.rename-save:disabled {
-  border-color: #e6e7ee;
-  background: #eceef5;
-  color: #a0a2b3;
+  border-color: var(--ga-disabled-border);
+  background: var(--ga-disabled-bg);
+  color: var(--ga-disabled-ink);
 }
 
 .workbench .field-label {
@@ -750,7 +789,7 @@ button:disabled {
 .workbench .text-input:focus {
   outline: none;
   border-color: var(--ga-accent);
-  box-shadow: 0 0 0 4px rgba(79, 91, 255, 0.14);
+  box-shadow: 0 0 0 4px var(--ga-focus-ring);
 }
 
 .workbench .form-error {
@@ -1103,7 +1142,7 @@ button:disabled {
 .composer-input:focus {
   outline: none;
   border-color: var(--ga-accent);
-  box-shadow: 0 0 0 4px rgba(79, 91, 255, 0.14);
+  box-shadow: 0 0 0 4px var(--ga-focus-ring);
 }
 
 .composer-input:disabled {
@@ -1169,7 +1208,7 @@ button:disabled {
   height: 6px;
   margin-right: 6px;
   border-radius: 50%;
-  background: #d9a23b;
+  background: var(--ga-warn-indicator);
   vertical-align: middle;
   animation: running-pulse 1.2s ease-in-out infinite;
 }
@@ -1216,13 +1255,13 @@ button:disabled {
   padding: 10px 14px;
   border-radius: 14px 14px 4px 14px;
   background: var(--ga-accent);
-  color: #ffffff;
+  color: var(--ga-on-accent);
   font-size: 13px;
   line-height: 1.7;
 }
 
 .user-bubble .bubble-role {
-  color: rgba(255, 255, 255, 0.72);
+  color: var(--ga-on-accent-muted);
 }
 
 .assistant-note {
@@ -1466,7 +1505,7 @@ button:disabled {
 
 .final-badge {
   background: var(--ga-accent);
-  color: #ffffff;
+  color: var(--ga-on-accent);
 }
 
 .final-text {
@@ -1486,7 +1525,7 @@ button:disabled {
 
 .error-badge {
   background: var(--ga-danger);
-  color: #ffffff;
+  color: var(--ga-on-accent);
 }
 
 .error-text {
@@ -1506,7 +1545,7 @@ button:disabled {
 
 .cancelled-badge {
   background: var(--ga-warn);
-  color: #ffffff;
+  color: var(--ga-on-accent);
 }
 
 .cancelled-text {
@@ -1536,7 +1575,7 @@ button:disabled {
 .preview-canvas.is-filled {
   border-style: solid;
   border-color: var(--ga-line);
-  background: #fff;
+  background: var(--ga-card);
   overflow: hidden;
 }
 
@@ -1547,7 +1586,57 @@ button:disabled {
   height: 100%;
   min-height: 0;
   border: 0;
-  background: #fff;
+  background: var(--ga-card);
+}
+
+/* ---------- 确认对话框 ---------- */
+
+.confirm-overlay {
+  position: fixed;
+  z-index: 100;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--ga-overlay);
+}
+
+.confirm-dialog {
+  width: min(420px, 100%);
+  padding: 22px 22px 18px;
+  border: 1px solid var(--ga-line);
+  border-radius: var(--ga-radius-lg);
+  background: var(--ga-card);
+  box-shadow: var(--ga-shadow-menu);
+}
+
+.confirm-title {
+  color: var(--ga-ink);
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.confirm-description {
+  margin-top: 8px;
+  color: var(--ga-ink-soft);
+  font-size: 13px;
+  line-height: 1.7;
+  word-break: break-word;
+}
+
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 20px;
+}
+
+.confirm-actions .small-button,
+.confirm-actions .danger-button {
+  min-width: 76px;
+  padding: 9px 18px;
+  font-size: 13px;
 }
 
 /* ---------- 窄屏：预览置顶，游戏列表进顶部下拉 ---------- */
@@ -1594,6 +1683,14 @@ button:disabled {
 @media (max-width: 480px) {
   .composer-hint {
     display: none;
+  }
+
+  .confirm-overlay {
+    padding: 16px;
+  }
+
+  .confirm-dialog {
+    padding: 18px 16px 16px;
   }
 }
 

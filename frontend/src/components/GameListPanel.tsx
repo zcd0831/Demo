@@ -13,7 +13,8 @@ type Props = {
   onSelect: (id: string) => void;
   onCreate: () => void;
   onRename: (id: string, title: string) => Promise<void>;
-  onDelete: (id: string) => void;
+  /** 请求删除：由工作台弹出确认对话框，确认后再真正删除。 */
+  onDeleteRequest: (game: Game) => void;
 };
 
 export function GameListPanel({
@@ -25,7 +26,7 @@ export function GameListPanel({
   onSelect,
   onCreate,
   onRename,
-  onDelete,
+  onDeleteRequest,
 }: Props) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -67,13 +68,6 @@ export function GameListPanel({
     } finally {
       setSaving(false);
     }
-  }
-
-  function confirmDelete(game: Game) {
-    const confirmed = window.confirm(
-      `确定删除「${game.title}」吗？游戏文件会一并删除，无法恢复。`,
-    );
-    if (confirmed) onDelete(game.id);
   }
 
   return (
@@ -183,7 +177,7 @@ export function GameListPanel({
                       <button
                         type="button"
                         className="icon-button icon-danger"
-                        onClick={() => confirmDelete(game)}
+                        onClick={() => onDeleteRequest(game)}
                         aria-label={`删除 ${game.title}`}
                         title="删除"
                       >

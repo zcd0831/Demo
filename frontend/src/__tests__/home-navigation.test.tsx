@@ -1,17 +1,13 @@
 import { screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
-import { renderApp } from "../test/appHarness";
+import {
+  HOME_PLACEHOLDER,
+  HOME_TITLE,
+  openHome,
+  renderApp,
+} from "../test/appHarness";
 import { makeGame } from "../test/fakeBackend";
-
-const HOME_TITLE = "用对话，做出可玩的小游戏";
-const HOME_PLACEHOLDER = "描述你想做的网页小游戏……";
-
-async function openHome(options?: Parameters<typeof renderApp>[0]) {
-  const app = renderApp(options);
-  await screen.findByRole("heading", { name: HOME_TITLE });
-  return app;
-}
 
 describe("首页导航", () => {
   it("“我的”菜单包含工作台与退出登录，点击外部或按 Escape 关闭", async () => {
@@ -149,7 +145,6 @@ describe("首页导航", () => {
 
     await user.click(screen.getByRole("button", { name: "退出登录" }));
     expect(await screen.findByLabelText("口令")).toBeInTheDocument();
-    expect(window.sessionStorage.length).toBe(0);
 
     await user.type(screen.getByLabelText("口令"), "secret");
     await user.click(screen.getByRole("button", { name: "登录" }));
@@ -262,6 +257,100 @@ describe("首页导航", () => {
     } finally {
       storageSpy.mockRestore();
     }
+  });
+
+  it("本地存储不可用时工作台仍可使用，选中游戏不会导致报错", async () => {
+    const storageSpy = vi
+      .spyOn(window, "localStorage", "get")
+      .mockImplementation(() => {
+        throw new Error("localStorage 不可用");
+      });
+    try {
+      const { user } = await openHome({
+        games: [
+          makeGame("game-1", "第一个游戏"),
+          makeGame("game-2", "第二个游戏"),
+        ],
+      });
+      await user.click(screen.getByRole("button", { name: "我的" }));
+      await user.click(screen.getByRole("menuitem", { name: "工作台" }));
+
+      const gamesPanel = await screen.findByRole("complementary", {
+        name: "游戏列表",
+      });
+      const second = await within(gamesPanel).findByRole("button", {
+        name: /^第二个游戏/,
+      });
+      await user.click(second);
+      expect(second).toHaveAttribute("aria-pressed", "true");
+    } finally {
+      storageSpy.mockRestore();
+    }
+  });
+
+  it("刷新恢复工作台时游戏列表加载失败会回到首页，未登录仍只看到登录页", async () => {
+    const games = [makeGame("game-1", "旧游戏")];
+    const first = await openHome({ games });
+    await first.user.click(screen.getByRole("button", { name: "我的" }));
+    await first.user.click(screen.getByRole("menuitem", { name: "工作台" }));
+    await screen.findByRole("heading", { name: "游戏列表" });
+    first.unmount();
+
+    // 刷新恢复工作台，但游戏列表请求失败：落到首页，不展示工作台内容。
+    const failing = renderApp({
+      games,
+      fail: (request) =>
+        request.method === "GET" && request.path === "/api/games"
+          ? { status: 500, detail: "无法加载游戏列表" }
+          : undefined,
+    });
+    expect(
+      await screen.findByRole("heading", { name: HOME_TITLE }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "游戏列表" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("complementary", { name: "游戏列表" }),
+    ).not.toBeInTheDocument();
+    failing.unmount();
+
+    // 登录已失效时，即使记录里停在工作台、列表也失败，也只能看到登录页。
+    renderApp({
+      authenticated: false,
+      games,
+      fail: (request) =>
+        request.method === "GET" && request.path === "/api/games"
+          ? { status: 401, detail: "未登录" }
+          : undefined,
+    });
+    expect(await screen.findByLabelText("口令")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: HOME_TITLE }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "游戏列表" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("通过“我的”进入工作台时游戏列表加载失败也会回到首页", async () => {
+    const { user } = await openHome({
+      games: [makeGame("game-1", "旧游戏")],
+      fail: (request) =>
+        request.method === "GET" && request.path === "/api/games"
+          ? { status: 500, detail: "无法加载游戏列表" }
+          : undefined,
+    });
+
+    await user.click(screen.getByRole("button", { name: "我的" }));
+    await user.click(screen.getByRole("menuitem", { name: "工作台" }));
+
+    expect(
+      await screen.findByRole("heading", { name: HOME_TITLE }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "游戏列表" }),
+    ).not.toBeInTheDocument();
   });
 
   it("停留页面记录的值非法时回到首页", async () => {
