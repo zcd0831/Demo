@@ -12,7 +12,7 @@
 - **口令登录**：单口令登录，会话默认 7 天；除登录与登录状态查询外的 `/api/*` 都需要有效会话。
 - **文件系统持久化**：无数据库；游戏、消息状态与时间线事件都按游戏保存在数据目录中，重启后仍在。
 - **静态校验门禁**：结束前执行 `validate()`，检查入口、HTML 结构、外部资源引用，并用 `node --check` 检查 JS 语法；`finish` 只有在校验通过后才结束本轮。
-- **运行边界**：每轮最多 50 次工具调用、最长 120 秒；可随时停止。同一游戏同时只允许一个 run，不同游戏可并行。
+- **运行边界**：默认每轮最多 100 次工具调用、最长 600 秒（可用 `GAME_AGENT_MAX_TOOL_CALLS_PER_RUN` 与 `GAME_AGENT_RUN_TIMEOUT_SECONDS` 调整）；单次 `read_file` 默认 100,000 字符并可用 `GAME_AGENT_MAX_READ_CHARS` 调整；可随时停止。同一游戏同时只允许一个 run，不同游戏可并行。
 - **首页入口**：登录后先进入浅色首页，输入想法即可创建新游戏并进入工作台；右上角“我的”可回到工作台或退出登录。首页与工作台之间不引入 URL 路由，刷新后按会话级存储恢复停留页面（存储不可用或工作台游戏列表加载失败时回到首页）。
 - **模型模式**：`LLM_MODE=openai` 通过 `ChatOpenAI` 调用 OpenAI 兼容接口；`LLM_MODE=fake` 使用脚本化假模型，无需 API key，适合演示和测试。
 
@@ -57,6 +57,9 @@ make install
 | `OPENAI_MAX_TOKENS` | 可选 | `8192` | 单次模型回复的最大 token 数，正整数。 |
 | `GAME_AGENT_COOKIE_SECURE` | 可选 | `false` | 设为 `true` 时会话 cookie 带 `Secure`（HTTPS 部署应设置）。接受 `true`/`false`，也接受 `1`/`0`、`yes`/`no`、`on`/`off`。 |
 | `GAME_AGENT_SESSION_TTL_SECONDS` | 可选 | `604800`（7 天） | 会话有效期，正整数（秒）。 |
+| `GAME_AGENT_MAX_READ_CHARS` | 可选 | `100000` | `read_file` 单次读取的默认字符数与单次上限，正整数。仍支持 `offset` / `limit` 分页；文件超过单次上限时用 `offset` 继续读取。 |
+| `GAME_AGENT_MAX_TOOL_CALLS_PER_RUN` | 可选 | `100` | 每轮工具调用次数上限，正整数；超限时本轮以 `run.failed` 结束。 |
+| `GAME_AGENT_RUN_TIMEOUT_SECONDS` | 可选 | `600` | 每轮运行总超时（秒），正整数；超时后本轮以 `run.failed` 结束。 |
 
 会话 cookie 由服务端签发：`httpOnly`、`SameSite=Lax`、`Path=/`；默认 7 天。会话保存在内存中，进程重启后全部失效，需要重新登录。
 
@@ -125,7 +128,7 @@ make install
 
 **关于思考内容**：若模型返回思考/reasoning 字段，时间线会显示一个默认折叠的“思考”区。这是 best-effort 能力：不同 provider 返回思考内容的字段不同，`ChatOpenAI` 也只会保留标准字段；当前代码兼容 `additional_kwargs` / `response_metadata` 中的 `reasoning_content`、`reasoning`、`reasoning_text`、`thinking`，以及 `reasoning` / `thinking` 内容块，但某些端点可能完全不暴露思考内容。看不到思考不影响旁白、工具调用和游戏生成。请以 `.env` 配置的真实 provider 手工验证（自动化测试通过注入脚本化假模型验证接线，不访问外部模型）。
 
-模型鉴权失败、限流、超时、连接失败等会转成可读的 `run.failed`，不会让请求一直挂住；每轮仍受 50 次工具调用与 120 秒的限制。
+模型鉴权失败、限流、超时、连接失败等会转成可读的 `run.failed`，不会让请求一直挂住；每轮仍受工具调用次数与总时长限制（默认 100 次 / 600 秒，可用 `GAME_AGENT_MAX_TOOL_CALLS_PER_RUN` 与 `GAME_AGENT_RUN_TIMEOUT_SECONDS` 调整）。
 
 ## 常用命令
 

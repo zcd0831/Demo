@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 
 from app.agent import ScriptedChatModel
+from app.config import Settings
 from app.main import create_app
 
 INDEX_HTML = """<!doctype html>
@@ -507,3 +508,103 @@ def test_total_game_file_size_is_capped_at_three_megabytes(
             "a.html",
             "c.html",
         ]
+
+
+def test_read_file_default_limit_is_100000_chars_and_supports_offset_pagination(
+    make_client, password: str, tmp_path: Path
+) -> None:
+    content = "0123456789" * 25_000  # 250,000 chars
+    default_limit = 100_000
+    responses = [
+        tool_call("read_file", {"path": "big.html"}, "call_read_default"),
+        tool_call(
+            "read_file",
+            {"path": "big.html", "limit": default_limit + 1},
+            "call_read_capped",
+        ),
+        tool_call(
+            "read_file",
+            {"path": "big.html", "offset": default_limit},
+            "call_read_page2",
+        ),
+        tool_call(
+            "read_file",
+            {"path": "big.html", "offset": default_limit * 2},
+            "call_read_page3",
+        ),
+        tool_call(
+            "read_file",
+            {"path": "big.html", "offset": len(content)},
+            "call_read_end",
+        ),
+        finish(),
+    ]
+
+    with make_client(model_factory=factory_for(responses)) as client:
+        login(client, password)
+        game_id = create_game(client)
+        game_dir = tmp_path / "data" / "games" / game_id
+        (game_dir / "index.html").write_text(MINIMAL_HTML, encoding="utf-8")
+        (game_dir / "big.html").write_text(content, encoding="utf-8")
+
+        send_message(client, game_id, "读取超长文件")
+        wait_until_idle(client, game_id, timeout=60)
+
+        events = read_events(tmp_path, game_id)
+        results = tool_results(events, "read_file")
+        assert results[0] == content[:default_limit]
+        # 显式 limit 超过上限时按上限截断。
+        assert results[1] == content[:default_limit]
+        assert results[2] == content[default_limit : default_limit * 2]
+        assert results[3] == content[default_limit * 2 :]
+        assert results[4] == "（已读到文件末尾）"
+
+
+def test_read_file_limit_follows_configured_max_read_chars(
+    password: str, tmp_path: Path
+) -> None:
+    content = "abcdefghij"
+    responses = [
+        tool_call("read_file", {"path": "big.html"}, "call_read_default"),
+        tool_call(
+            "read_file",
+            {"path": "big.html", "limit": 99},
+            "call_read_capped",
+        ),
+        tool_call(
+            "read_file",
+            {"path": "big.html", "offset": 4, "limit": 2},
+            "call_read_small",
+        ),
+        tool_call(
+            "read_file",
+            {"path": "big.html", "offset": 8, "limit": 99},
+            "call_read_tail",
+        ),
+        finish(),
+    ]
+    settings = Settings.from_env(
+        {
+            "GAME_AGENT_DATA_DIR": str(tmp_path / "data"),
+            "APP_PASSWORD": password,
+            "LLM_MODE": "fake",
+            "GAME_AGENT_MAX_READ_CHARS": "4",
+        }
+    )
+
+    with TestClient(create_app(settings, model_factory=factory_for(responses))) as client:
+        login(client, password)
+        game_id = create_game(client)
+        game_dir = tmp_path / "data" / "games" / game_id
+        (game_dir / "index.html").write_text(MINIMAL_HTML, encoding="utf-8")
+        (game_dir / "big.html").write_text(content, encoding="utf-8")
+
+        send_message(client, game_id, "按配置读取文件")
+        wait_until_idle(client, game_id)
+
+        events = read_events(tmp_path, game_id)
+        results = tool_results(events, "read_file")
+        assert results[0] == content[:4]
+        assert results[1] == content[:4]
+        assert results[2] == content[4:6]
+        assert results[3] == content[8:]

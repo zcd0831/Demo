@@ -26,6 +26,11 @@ DEFAULT_OPENAI_MAX_TOKENS = 8192
 # 模型 profile 无法识别窗口且未显式配置时的摘要预算回退值。
 DEFAULT_CONTEXT_WINDOW_TOKENS = 128_000
 
+# 单次 read_file 的默认/上限字符数、每轮工具调用次数上限与每轮总超时（秒）。
+DEFAULT_MAX_READ_CHARS = 100_000
+DEFAULT_MAX_TOOL_CALLS_PER_RUN = 100
+DEFAULT_RUN_TIMEOUT_SECONDS = 600.0
+
 
 class ConfigError(RuntimeError):
     """配置缺失或取值非法。"""
@@ -47,11 +52,15 @@ class Settings:
     openai_model: str = ""
     openai_temperature: float = DEFAULT_OPENAI_TEMPERATURE
     openai_max_tokens: int = DEFAULT_OPENAI_MAX_TOKENS
+    max_read_chars: int = DEFAULT_MAX_READ_CHARS
+    max_tool_calls_per_run: int = DEFAULT_MAX_TOOL_CALLS_PER_RUN
+    run_timeout_seconds: float = DEFAULT_RUN_TIMEOUT_SECONDS
 
     def __post_init__(self) -> None:
         # Settings 是应用启动的唯一配置入口：无论来自环境变量还是直接构造，
         # 都在这里做同一份必填校验与数据目录位置校验。
         _validate_openai_config(self)
+        _validate_run_limits(self)
         _reject_data_dir_in_repo(self.data_dir)
 
     @classmethod
@@ -80,6 +89,19 @@ class Settings:
             openai_model=(values.get("OPENAI_MODEL") or "").strip(),
             openai_temperature=_read_temperature(values),
             openai_max_tokens=_read_max_tokens(values),
+            max_read_chars=_read_positive_int(
+                values, "GAME_AGENT_MAX_READ_CHARS", DEFAULT_MAX_READ_CHARS
+            ),
+            max_tool_calls_per_run=_read_positive_int(
+                values,
+                "GAME_AGENT_MAX_TOOL_CALLS_PER_RUN",
+                DEFAULT_MAX_TOOL_CALLS_PER_RUN,
+            ),
+            run_timeout_seconds=_read_positive_int(
+                values,
+                "GAME_AGENT_RUN_TIMEOUT_SECONDS",
+                int(DEFAULT_RUN_TIMEOUT_SECONDS),
+            ),
         )
 
 
@@ -103,6 +125,19 @@ def _validate_openai_config(settings: Settings) -> None:
             "（当前 LLM_MODE=openai；如只想使用脚本化假模型可设置 LLM_MODE=fake）。"
             "请参考 .env.example 配置后重试。"
         )
+
+
+def _validate_run_limits(settings: Settings) -> None:
+    """直接构造 Settings 时也保证运行上限是正数。"""
+    if settings.max_read_chars <= 0:
+        raise ConfigError("GAME_AGENT_MAX_READ_CHARS 必须是正整数。")
+    if settings.max_tool_calls_per_run <= 0:
+        raise ConfigError("GAME_AGENT_MAX_TOOL_CALLS_PER_RUN 必须是正整数。")
+    if (
+        not math.isfinite(settings.run_timeout_seconds)
+        or settings.run_timeout_seconds <= 0
+    ):
+        raise ConfigError("GAME_AGENT_RUN_TIMEOUT_SECONDS 必须是正整数（秒）。")
 
 
 def repository_root() -> Path | None:
@@ -143,6 +178,21 @@ def _read_llm_mode(values: Mapping[str, str]) -> str:
     if raw not in VALID_LLM_MODES:
         raise ConfigError("LLM_MODE 必须是 fake 或 openai。")
     return raw
+
+
+def _read_positive_int(
+    values: Mapping[str, str], name: str, default: int
+) -> int:
+    raw = (values.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ConfigError(f"{name} 必须是正整数。") from exc
+    if value <= 0:
+        raise ConfigError(f"{name} 必须是正整数。")
+    return value
 
 
 def _read_ttl(values: Mapping[str, str]) -> int:

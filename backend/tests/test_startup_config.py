@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+from app.config import Settings
+
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 
 # 测试进程不能继承开发者本机的配置，否则“缺失”场景会被真实值掩盖。
@@ -28,6 +30,9 @@ CONFIG_ENV_VARS = (
     "OPENAI_MODEL",
     "OPENAI_TEMPERATURE",
     "OPENAI_MAX_TOKENS",
+    "GAME_AGENT_MAX_READ_CHARS",
+    "GAME_AGENT_MAX_TOOL_CALLS_PER_RUN",
+    "GAME_AGENT_RUN_TIMEOUT_SECONDS",
 )
 
 
@@ -222,3 +227,80 @@ def test_repository_root_itself_fails_as_data_dir() -> None:
     assert "启动失败" in result.stderr
     assert "GAME_AGENT_DATA_DIR" in result.stderr
     assert "仓库" in result.stderr
+
+
+def test_run_limit_env_vars_default_when_unset(tmp_path: Path) -> None:
+    settings = Settings.from_env(
+        {
+            "GAME_AGENT_DATA_DIR": str(tmp_path / "data"),
+            "APP_PASSWORD": "correct horse battery staple",
+            "LLM_MODE": "fake",
+        }
+    )
+
+    assert settings.max_read_chars == 100_000
+    assert settings.max_tool_calls_per_run == 100
+    assert settings.run_timeout_seconds == 600
+
+
+def test_run_limit_env_vars_override_defaults(tmp_path: Path) -> None:
+    settings = Settings.from_env(
+        {
+            "GAME_AGENT_DATA_DIR": str(tmp_path / "data"),
+            "APP_PASSWORD": "correct horse battery staple",
+            "LLM_MODE": "fake",
+            "GAME_AGENT_MAX_READ_CHARS": "1234",
+            "GAME_AGENT_MAX_TOOL_CALLS_PER_RUN": "7",
+            "GAME_AGENT_RUN_TIMEOUT_SECONDS": "45",
+        }
+    )
+
+    assert settings.max_read_chars == 1234
+    assert settings.max_tool_calls_per_run == 7
+    assert settings.run_timeout_seconds == 45
+
+
+def test_run_limit_env_vars_are_accepted_by_startup_check(tmp_path: Path) -> None:
+    result = start_backend(
+        {
+            "GAME_AGENT_DATA_DIR": str(tmp_path / "data"),
+            "APP_PASSWORD": "correct horse battery staple",
+            "LLM_MODE": "fake",
+            "GAME_AGENT_MAX_READ_CHARS": "1234",
+            "GAME_AGENT_MAX_TOOL_CALLS_PER_RUN": "7",
+            "GAME_AGENT_RUN_TIMEOUT_SECONDS": "45",
+        },
+        "--check",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "配置检查通过" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("GAME_AGENT_MAX_READ_CHARS", "0"),
+        ("GAME_AGENT_MAX_READ_CHARS", "many"),
+        ("GAME_AGENT_MAX_TOOL_CALLS_PER_RUN", "0"),
+        ("GAME_AGENT_MAX_TOOL_CALLS_PER_RUN", "-3"),
+        ("GAME_AGENT_RUN_TIMEOUT_SECONDS", "0"),
+        ("GAME_AGENT_RUN_TIMEOUT_SECONDS", "1.5"),
+    ],
+)
+def test_invalid_run_limit_config_fails_startup(
+    tmp_path: Path, name: str, value: str
+) -> None:
+    result = start_backend(
+        {
+            "GAME_AGENT_DATA_DIR": str(tmp_path / "data"),
+            "APP_PASSWORD": "correct horse battery staple",
+            "LLM_MODE": "fake",
+            name: value,
+        },
+        "--check",
+    )
+
+    assert result.returncode != 0
+    assert "启动失败" in result.stderr
+    assert name in result.stderr

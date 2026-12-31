@@ -593,7 +593,7 @@ def test_run_fails_when_tool_calls_exceed_limit(
                 }
             ],
         )
-        for index in range(60)
+        for index in range(110)
     ]
     models: list[Any] = []
 
@@ -609,25 +609,25 @@ def test_run_fails_when_tool_calls_exceed_limit(
         login(client, password)
         game_id = create_game(client)
         run_id = send_message(client, game_id, "第一轮：疯狂调用工具")
-        wait_until_idle(client, game_id, timeout=30)
+        wait_until_idle(client, game_id, timeout=60)
 
         events = read_events(tmp_path, game_id)
         assert events[-1]["type"] == "run.failed"
         assert events[-1]["runId"] == run_id
-        assert "50" in events[-1]["error"]
+        assert "100" in events[-1]["error"]
         assert not any(event["type"] == "run.finished" for event in events)
         assert client.get(f"/api/games/{game_id}").json()["running"] is False
 
-        # 最多允许 50 次工具调用，消息状态里不留下未配对的 tool_calls。
+        # 默认最多允许 100 次工具调用，消息状态里不留下未配对的 tool_calls。
         started = [event for event in events if event["type"] == "tool.started"]
-        assert len(started) == 50
+        assert len(started) == 100
         messages = read_messages(tmp_path, game_id)
         tool_ids = {
             message.tool_call_id
             for message in messages
             if isinstance(message, ToolMessage)
         }
-        assert len(tool_ids) == 50
+        assert len(tool_ids) == 100
         for message in messages:
             if isinstance(message, AIMessage):
                 for call in message.tool_calls:
@@ -642,7 +642,7 @@ def test_run_fails_when_tool_calls_exceed_limit(
             "第一轮：疯狂调用工具",
             "第二轮：重新开始",
         ]
-        assert sum(isinstance(m, ToolMessage) for m in next_run_input) == 50
+        assert sum(isinstance(m, ToolMessage) for m in next_run_input) == 100
 
 
 def test_run_times_out_with_readable_failure(
@@ -670,6 +670,7 @@ def test_run_times_out_with_readable_failure(
         assert events[-1]["type"] == "run.failed"
         assert events[-1]["runId"] == run_id
         assert "超时" in events[-1]["error"]
+        assert "0.5" in events[-1]["error"]
         assert not any(event["type"] == "run.finished" for event in events)
         assert client.get(f"/api/games/{game_id}").json()["running"] is False
 
@@ -688,6 +689,78 @@ def test_run_times_out_with_readable_failure(
             "第一轮：一直生成",
             "第二轮：继续",
         ]
+
+
+def test_tool_call_limit_follows_configured_max_tool_calls_per_run(
+    password: str, tmp_path: Path
+) -> None:
+    responses = [
+        AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "list_files",
+                    "args": {},
+                    "id": f"call_{index}",
+                    "type": "tool_call",
+                }
+            ],
+        )
+        for index in range(10)
+    ]
+    settings = Settings.from_env(
+        {
+            "GAME_AGENT_DATA_DIR": str(tmp_path / "data"),
+            "APP_PASSWORD": password,
+            "LLM_MODE": "fake",
+            "GAME_AGENT_MAX_TOOL_CALLS_PER_RUN": "3",
+        }
+    )
+
+    def factory() -> Any:
+        return ScriptedChatModel(responses=responses)
+
+    with TestClient(create_app(settings, model_factory=factory)) as client:
+        login(client, password)
+        game_id = create_game(client)
+        send_message(client, game_id, "配置为 3 次工具调用")
+        wait_until_idle(client, game_id)
+
+        events = read_events(tmp_path, game_id)
+        assert events[-1]["type"] == "run.failed"
+        assert events[-1]["error"] == "本轮工具调用超过 3 次上限，已停止。"
+        started = [event for event in events if event["type"] == "tool.started"]
+        assert len(started) == 3
+        assert not any(event["type"] == "run.finished" for event in events)
+
+
+def test_run_timeout_uses_configured_run_timeout_seconds(
+    password: str, tmp_path: Path
+) -> None:
+    started = threading.Event()
+    settings = Settings.from_env(
+        {
+            "GAME_AGENT_DATA_DIR": str(tmp_path / "data"),
+            "APP_PASSWORD": password,
+            "LLM_MODE": "fake",
+            "GAME_AGENT_RUN_TIMEOUT_SECONDS": "1",
+        }
+    )
+
+    def factory() -> Any:
+        return SlowStreamingModel(responses=[], started=started)
+
+    with TestClient(create_app(settings, model_factory=factory)) as client:
+        login(client, password)
+        game_id = create_game(client)
+        send_message(client, game_id, "配置为 1 秒超时")
+        assert started.wait(timeout=15), "模型调用没有开始"
+        wait_until_idle(client, game_id)
+
+        events = read_events(tmp_path, game_id)
+        assert events[-1]["type"] == "run.failed"
+        assert events[-1]["error"] == "运行超时（超过 1 秒），本轮已停止。"
+        assert not any(event["type"] == "run.finished" for event in events)
 
 
 class FailingAfterResponsesModel(ScriptedChatModel):
