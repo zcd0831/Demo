@@ -11,6 +11,7 @@ from __future__ import annotations
 import secrets
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import openai
 from langchain.agents.middleware import ToolErrorMiddleware, ToolRetryMiddleware
@@ -39,6 +40,8 @@ SAMPLE_GAME_PATH = Path(__file__).with_name("sample_game.html")
 # 会修改游戏文件的工具：run 据其成功结果发出 file.changed 事件。
 FILE_CHANGE_TOOLS = frozenset({"write_file", "edit_file", "delete_file"})
 TOOL_ERROR_PREFIX = "错误："
+# 本轮没有成功改动游戏文件时，自然结束的 run.finished 使用固定总结。
+NO_CHANGE_SUMMARY = "本轮未改动游戏文件。"
 
 
 def has_internal_segment(relative: str) -> bool:
@@ -285,10 +288,15 @@ def normalize_game_path(game_dir: Path, raw_path: str) -> str:
     return resolved.relative_to(game_dir).as_posix()
 
 
-def build_tools(game_dir: Path) -> tuple[list, dict[str, str | None]]:
+def build_tools(game_dir: Path) -> tuple[list, dict[str, Any]]:
     """构造绑定到某个游戏目录的工具，并返回供 run 收集 finish 小结的状态。"""
     game_dir = game_dir.resolve()
-    state: dict[str, str | None] = {"finish_summary": None}
+    state: dict[str, Any] = {"finish_summary": None, "file_changed": False}
+
+    def record_file_change() -> None:
+        """成功改动文件后，之前 finish 的小结不再代表最终状态。"""
+        state["file_changed"] = True
+        state["finish_summary"] = None
 
     def resolve_path(raw_path: str) -> tuple[Path, str]:
         relative = normalize_game_path(game_dir, raw_path)
@@ -374,6 +382,7 @@ def build_tools(game_dir: Path) -> tuple[list, dict[str, str | None]]:
             atomic_write(target, data)
         except OSError as exc:
             return f"{TOOL_ERROR_PREFIX}写入 {relative} 失败：{exc}"
+        record_file_change()
         return f"已写入 {relative}（{len(data)} 字节）"
 
     @tool
@@ -419,6 +428,7 @@ def build_tools(game_dir: Path) -> tuple[list, dict[str, str | None]]:
             atomic_write(target, data)
         except OSError as exc:
             return f"{TOOL_ERROR_PREFIX}写入 {relative} 失败：{exc}"
+        record_file_change()
         replaced = occurrences if replace_all else 1
         return f"已修改 {relative}（替换 {replaced} 处）"
 
@@ -435,6 +445,7 @@ def build_tools(game_dir: Path) -> tuple[list, dict[str, str | None]]:
             target.unlink()
         except OSError as exc:
             return f"{TOOL_ERROR_PREFIX}删除 {relative} 失败：{exc}"
+        record_file_change()
         return f"已删除 {relative}"
 
     @tool
@@ -448,17 +459,21 @@ def build_tools(game_dir: Path) -> tuple[list, dict[str, str | None]]:
 
     @tool
     def finish(summary: str) -> str:
-        """结束本轮生成；summary 用一两句中文说明这一轮做了什么。校验未通过时不会结束本轮。"""
+        """结束本轮生成；summary 用一两句中文说明这一轮做了什么。
+
+        校验未通过时不会结束本轮；本轮未改动游戏文件时跳过校验。
+        """
         cleaned = summary.strip() if isinstance(summary, str) else ""
         if not cleaned:
             return f"{TOOL_ERROR_PREFIX}finish 需要提供一两句中文说明。"
-        errors = validate_game(game_dir)
-        if errors:
-            detail = "\n".join(f"- {error}" for error in errors)
-            return (
-                f"{TOOL_ERROR_PREFIX}校验未通过，本轮尚未结束。"
-                f"请修复以下问题后再次调用 validate 或 finish：\n{detail}"
-            )
+        if state["file_changed"]:
+            errors = validate_game(game_dir)
+            if errors:
+                detail = "\n".join(f"- {error}" for error in errors)
+                return (
+                    f"{TOOL_ERROR_PREFIX}校验未通过，本轮尚未结束。"
+                    f"请修复以下问题后再次调用 validate 或 finish：\n{detail}"
+                )
         state["finish_summary"] = cleaned
         return f"已结束本轮：{cleaned}"
 
