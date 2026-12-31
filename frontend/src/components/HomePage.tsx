@@ -1,6 +1,6 @@
 import { useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 
-import { createGame, logout, sendMessage } from "../api";
+import { createGame, deleteGame, logout, sendMessage } from "../api";
 import { messageOf } from "../errors";
 import { HomeUserMenu } from "./HomeUserMenu";
 
@@ -12,6 +12,18 @@ type Props = {
   /** 退出接口完成后回到登录页。 */
   onLoggedOut: () => void;
 };
+
+/** 首页只向用户展示可读中文，网络层异常的英文技术信息用兜底文案代替。 */
+function readableHomeError(error: unknown, fallback: string): string {
+  const message = messageOf(error, fallback).trim();
+  return /[\u4e00-\u9fff]/.test(message) ? message : fallback;
+}
+
+/** 清理请求失败时，在原始发送错误之后补充空游戏可能残留的说明。 */
+function withCleanupNotice(message: string): string {
+  const base = message.replace(/[。.!！？?\s]+$/u, "");
+  return `${base}。刚才创建的空游戏可能仍然留在工作台列表中，请稍后到工作台手动删除。`;
+}
 
 const EXAMPLE_PROMPTS = [
   "做一个贪吃蛇小游戏",
@@ -49,10 +61,26 @@ export function HomePage({
       // 首屏提交是一次连续动作：先建游戏，再把想法作为第一条消息发出去，
       // 只有两步都成功才进入工作台。
       const game = await createGame();
-      await sendMessage(game.id, content);
+      try {
+        await sendMessage(game.id, content);
+      } catch (sendErr) {
+        const sendError = readableHomeError(
+          sendErr,
+          "首条消息发送失败，请稍后重试。",
+        );
+        // 游戏已经建成但首条消息没发出去：清理这个空游戏，失败也留在首页。
+        try {
+          await deleteGame(game.id);
+          setError(sendError);
+        } catch {
+          // 清理失败不能丢掉发送错误，并要告诉用户空游戏可能还在。
+          setError(withCleanupNotice(sendError));
+        }
+        return;
+      }
       onGameCreated(game.id);
     } catch (err) {
-      setError(messageOf(err, "创建游戏失败，请稍后重试。"));
+      setError(readableHomeError(err, "创建游戏失败，请稍后重试。"));
     } finally {
       submittingRef.current = false;
       setSubmitting(false);

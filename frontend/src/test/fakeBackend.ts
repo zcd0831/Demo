@@ -16,6 +16,10 @@ export type FakeBackendOptions = {
   newGameId?: string;
   /** 在返回响应前等待测试控制的 gate，用于验证请求进行中的界面状态。 */
   gate?: (request: RecordedRequest) => Promise<void> | void;
+  /** 在返回响应前决定这次请求是否模拟 HTTP 失败；返回错误体后不再改内存状态。 */
+  fail?: (
+    request: RecordedRequest,
+  ) => { status?: number; detail: string } | null | undefined;
 };
 
 export type FakeBackend = {
@@ -101,6 +105,9 @@ export function createFakeBackend(options: FakeBackendOptions = {}): FakeBackend
     };
     requests.push(recorded);
     if (options.gate) await options.gate(recorded);
+
+    const failure = options.fail?.(recorded);
+    if (failure) return errorResponse(failure.status ?? 500, failure.detail);
 
     const { pathname } = parsed;
 
