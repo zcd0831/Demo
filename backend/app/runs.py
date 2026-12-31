@@ -11,6 +11,7 @@ import time
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +41,11 @@ from .agent import (
     describe_model_error,
     normalize_game_path,
 )
+from .config import (
+    DEFAULT_MAX_READ_CHARS,
+    DEFAULT_MAX_TOOL_CALLS_PER_RUN,
+    DEFAULT_RUN_TIMEOUT_SECONDS,
+)
 from .events import EventLog
 from .games import GameNotFound, GameStore
 from .storage import atomic_write
@@ -47,10 +53,6 @@ from .storage import atomic_write
 logger = logging.getLogger(__name__)
 
 MESSAGES_FILENAME = "messages.json"
-
-# 每个 run 的硬边界：工具调用次数与总时长。
-MAX_TOOL_CALLS_PER_RUN = 50
-DEFAULT_RUN_TIMEOUT_SECONDS = 120.0
 
 # 终态事件：出现后这个 run 不再被视为进行中。
 TERMINAL_EVENT_TYPES = frozenset({"run.finished", "run.failed", "run.cancelled"})
@@ -221,13 +223,18 @@ class RunManager:
         model_factory: MessageFactory,
         *,
         run_timeout_seconds: float = DEFAULT_RUN_TIMEOUT_SECONDS,
+        max_read_chars: int = DEFAULT_MAX_READ_CHARS,
+        max_tool_calls_per_run: int = DEFAULT_MAX_TOOL_CALLS_PER_RUN,
         tools_factory: ToolsFactory | None = None,
     ) -> None:
         self._store = store
         self._events = events
         self._model_factory = model_factory
         self._run_timeout_seconds = run_timeout_seconds
-        self._tools_factory = tools_factory or build_tools
+        self._max_tool_calls_per_run = max_tool_calls_per_run
+        self._tools_factory = tools_factory or partial(
+            build_tools, max_read_chars=max_read_chars
+        )
         self._active: dict[str, _ActiveRun] = {}
         self._lock = threading.Lock()
 
@@ -423,7 +430,7 @@ class RunManager:
                     keep=("messages", 20),
                 ),
                 ToolCallLimitMiddleware(
-                    run_limit=MAX_TOOL_CALLS_PER_RUN,
+                    run_limit=self._max_tool_calls_per_run,
                     exit_behavior="error",
                 ),
             ],
@@ -461,7 +468,7 @@ class RunManager:
             error = f"运行超时（超过 {self._run_timeout_seconds:g} 秒），本轮已停止。"
         except ToolCallLimitExceededError:
             outcome = "failed"
-            error = f"本轮工具调用超过 {MAX_TOOL_CALLS_PER_RUN} 次上限，已停止。"
+            error = f"本轮工具调用超过 {self._max_tool_calls_per_run} 次上限，已停止。"
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - 模型或工具异常要落成可读失败
@@ -623,7 +630,7 @@ class RunManager:
                                 ]
                                 if (
                                     len(started_call_ids) + len(new_calls)
-                                    > MAX_TOOL_CALLS_PER_RUN
+                                    > self._max_tool_calls_per_run
                                 ):
                                     # 这一批会被 ToolCallLimitMiddleware 拦下并
                                     # 使 run 失败，不能把未执行的调用记为已开始。

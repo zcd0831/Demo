@@ -10,7 +10,7 @@ from .config import Settings
 from .events import EventLog
 from .games import GameStore, create_games_router
 from .preview import create_preview_router
-from .runs import DEFAULT_RUN_TIMEOUT_SECONDS, RunManager, ToolsFactory, create_runs_router
+from .runs import RunManager, ToolsFactory, create_runs_router
 
 
 def create_app(
@@ -18,7 +18,7 @@ def create_app(
     *,
     model_factory: MessageFactory | None = None,
     tools_factory: ToolsFactory | None = None,
-    run_timeout_seconds: float = DEFAULT_RUN_TIMEOUT_SECONDS,
+    run_timeout_seconds: float | None = None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
     settings.data_dir.mkdir(parents=True, exist_ok=True)
@@ -35,7 +35,14 @@ def create_app(
         store,
         events,
         factory,
-        run_timeout_seconds=run_timeout_seconds,
+        # 测试可以显式注入更短的超时；生产使用 Settings 里的配置值。
+        run_timeout_seconds=(
+            settings.run_timeout_seconds
+            if run_timeout_seconds is None
+            else run_timeout_seconds
+        ),
+        max_read_chars=settings.max_read_chars,
+        max_tool_calls_per_run=settings.max_tool_calls_per_run,
         tools_factory=tools_factory,
     )
     # 启动时收尾上次进程被杀时停在半途的 run：补失败终态并清理未配对工具调用。

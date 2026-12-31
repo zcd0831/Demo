@@ -22,7 +22,7 @@ from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
 from pydantic import Field
 
-from .config import ConfigError, Settings
+from .config import ConfigError, DEFAULT_MAX_READ_CHARS, Settings
 from .storage import atomic_write
 from .validation import validate_game
 
@@ -34,7 +34,6 @@ INTERNAL_FILES = frozenset({"meta.json", "messages.json", "events.jsonl"})
 ALLOWED_EXTENSIONS = frozenset({".html", ".js", ".css"})
 # 单个游戏所有游戏文件累计上限。
 MAX_GAME_BYTES = 3 * 1024 * 1024
-MAX_READ_CHARS = 30_000
 SAMPLE_GAME_PATH = Path(__file__).with_name("sample_game.html")
 # 会修改游戏文件的工具：run 据其成功结果发出 file.changed 事件。
 FILE_CHANGE_TOOLS = frozenset({"write_file", "edit_file", "delete_file"})
@@ -151,7 +150,11 @@ def build_fake_responses() -> list[AIMessage]:
             tool_calls=[
                 {
                     "name": "read_file",
-                    "args": {"path": "index.html", "offset": 0, "limit": MAX_READ_CHARS},
+                    "args": {
+                        "path": "index.html",
+                        "offset": 0,
+                        "limit": DEFAULT_MAX_READ_CHARS,
+                    },
                     "id": f"call_read_{nonce}",
                     "type": "tool_call",
                 }
@@ -285,7 +288,9 @@ def normalize_game_path(game_dir: Path, raw_path: str) -> str:
     return resolved.relative_to(game_dir).as_posix()
 
 
-def build_tools(game_dir: Path) -> tuple[list, dict[str, str | None]]:
+def build_tools(
+    game_dir: Path, *, max_read_chars: int = DEFAULT_MAX_READ_CHARS
+) -> tuple[list, dict[str, str | None]]:
     """构造绑定到某个游戏目录的工具，并返回供 run 收集 finish 小结的状态。"""
     game_dir = game_dir.resolve()
     state: dict[str, str | None] = {"finish_summary": None}
@@ -334,8 +339,10 @@ def build_tools(game_dir: Path) -> tuple[list, dict[str, str | None]]:
         return "\n".join(files) if files else "（目录为空）"
 
     @tool
-    def read_file(path: str, offset: int = 0, limit: int = MAX_READ_CHARS) -> str:
-        """读取游戏目录内的文本文件；offset 为起始字符，单次最多返回 30000 字符。"""
+    def read_file(
+        path: str, offset: int = 0, limit: int = max_read_chars
+    ) -> str:
+        """读取游戏目录内的文本文件；offset 为起始字符，单次最多返回配置的上限字符数。"""
         try:
             target, relative = resolve_path(path)
         except ValueError as exc:
@@ -347,7 +354,7 @@ def build_tools(game_dir: Path) -> tuple[list, dict[str, str | None]]:
         except (OSError, UnicodeDecodeError) as exc:
             return f"{TOOL_ERROR_PREFIX}无法读取 {relative}：{exc}"
         start = max(0, int(offset))
-        count = max(1, min(int(limit), MAX_READ_CHARS))
+        count = max(1, min(int(limit), max_read_chars))
         chunk = content[start : start + count]
         if start >= len(content):
             return "（已读到文件末尾）"
