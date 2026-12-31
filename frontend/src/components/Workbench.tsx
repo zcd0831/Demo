@@ -15,6 +15,7 @@ import {
 import { messageOf } from "../errors";
 import { isTerminalRunEventType } from "../events";
 import { useGameStream } from "../useGameStream";
+import { BrandMark } from "./BrandMark";
 import { ChatPanel } from "./ChatPanel";
 import { GameListPanel } from "./GameListPanel";
 import { PreviewPanel } from "./PreviewPanel";
@@ -285,11 +286,11 @@ export function Workbench({
         <button
           type="button"
           className="brand brand-button"
-          aria-label="返回首页：小游戏工坊 / Game Agent"
+          aria-label="返回首页：小游戏工坊"
           onClick={onHome}
         >
+          <BrandMark className="brand-mark" />
           <span className="brand-name">小游戏工坊</span>
-          <span className="brand-sub">/ Game Agent</span>
         </button>
 
         <details className="mobile-games" ref={mobileGamesRef}>
