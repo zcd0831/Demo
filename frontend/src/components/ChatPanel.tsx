@@ -47,6 +47,25 @@ function formatArgs(args: unknown): string {
 
 function ToolCard({ item }: { item: Extract<TimelineItem, { kind: "tool" }> }) {
   const [open, setOpen] = useState(false);
+  const pending = item.pending;
+  const isPending = pending !== undefined;
+  // pending 卡自己按秒推进已耗时：计时状态留在卡片内部，避免整条时间线
+  // 每秒重新渲染一次。
+  const [elapsedMs, setElapsedMs] = useState(pending?.elapsedMs ?? 0);
+
+  useEffect(() => {
+    if (pending === undefined) return;
+    setElapsedMs((current) => Math.max(current, pending.elapsedMs));
+  }, [pending, item.key]);
+
+  useEffect(() => {
+    if (!isPending || item.interrupted) return;
+    const timer = window.setInterval(() => {
+      setElapsedMs((current) => current + 1000);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isPending, item.interrupted, item.key]);
+
   const finished = item.finished;
   const failed = finished?.ok === false;
   const status = finished
@@ -61,6 +80,34 @@ function ToolCard({ item }: { item: Extract<TimelineItem, { kind: "tool" }> }) {
       ? ` · ${finished.durationMs} ms`
       : "";
   const label = TOOL_LABELS[item.name] ?? item.name;
+
+  if (pending) {
+    const pendingStatus = item.interrupted
+      ? item.interruptedKind === "cancelled"
+        ? "已取消（参数未生成完）"
+        : "已中断（参数未生成完）"
+      : "正在生成参数…";
+    const elapsedSeconds = Math.max(0, Math.floor(elapsedMs / 1000));
+    return (
+      <details
+        className={`tool-card is-pending${item.interrupted ? " is-interrupted" : ""}`}
+        open={open}
+        onToggle={(event) => setOpen(event.currentTarget.open)}
+      >
+        <summary className="tool-summary">
+          <span className="tool-name">{label}</span>
+          <span className="tool-raw">{item.name}</span>
+          {pending.path ? (
+            <code className="tool-path">{pending.path}</code>
+          ) : null}
+          <span className="tool-progress">
+            已生成 {pending.argsChars} 字符 · 已耗时 {elapsedSeconds} 秒
+          </span>
+          <span className="tool-meta">{pendingStatus}</span>
+        </summary>
+      </details>
+    );
+  }
 
   return (
     <details
