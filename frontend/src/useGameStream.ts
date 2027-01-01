@@ -38,16 +38,39 @@ export function useGameStream(gameId: string | null): GameStreamState {
     let cancelled = false;
     let source: EventSource | null = null;
     let opened = false;
+    let frameId: number | null = null;
+    const pendingEvents: TimelineEvent[] = [];
     setState({ gameId: id, events: [], ready: false, error: null });
 
-    function appendEvent(event: TimelineEvent) {
+    // SSE 的逐条消息先按动画帧合并，再一次性写入事件列表，避免同一帧里的
+    // 多个增量触发多次时间线渲染。
+    function flushPendingEvents() {
+      frameId = null;
+      if (pendingEvents.length === 0) return;
+      const batch = pendingEvents.splice(0);
       setState((previous) => {
         if (previous.gameId !== id) return previous;
-        const last = previous.events[previous.events.length - 1];
-        // 历史补发与自动重连都可能重复送来已渲染的事件，按 seq 丢弃。
-        if (last && last.seq >= event.seq) return previous;
-        return { ...previous, events: [...previous.events, event] };
+        let lastSeq =
+          previous.events.length > 0
+            ? previous.events[previous.events.length - 1].seq
+            : 0;
+        let nextEvents: TimelineEvent[] | null = null;
+        for (const event of batch) {
+          // 历史补发与自动重连都可能重复送来已渲染的事件，按 seq 丢弃。
+          if (event.seq <= lastSeq) continue;
+          if (!nextEvents) nextEvents = [...previous.events];
+          nextEvents.push(event);
+          lastSeq = event.seq;
+        }
+        return nextEvents ? { ...previous, events: nextEvents } : previous;
       });
+    }
+
+    function queueEvent(event: TimelineEvent) {
+      pendingEvents.push(event);
+      if (frameId === null) {
+        frameId = requestAnimationFrame(flushPendingEvents);
+      }
     }
 
     async function start() {
@@ -97,7 +120,7 @@ export function useGameStream(gameId: string | null): GameStreamState {
           return;
         }
         if (!event || typeof event.seq !== "number") return;
-        appendEvent(event);
+        queueEvent(event);
       };
 
       stream.onerror = () => {
@@ -120,6 +143,8 @@ export function useGameStream(gameId: string | null): GameStreamState {
 
     return () => {
       cancelled = true;
+      if (frameId !== null) cancelAnimationFrame(frameId);
+      pendingEvents.length = 0;
       source?.close();
     };
   }, [gameId]);

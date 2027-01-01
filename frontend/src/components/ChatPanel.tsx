@@ -1,8 +1,19 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import {
+  memo,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
 
 import type { Game, TimelineEvent } from "../api";
 import { messageOf } from "../errors";
-import { isTerminalRunEventType } from "../events";
+import {
+  advanceTimeline,
+  type TimelineItem,
+  type TimelineState,
+} from "../timeline";
 
 type Props = {
   game: Game | null;
@@ -14,30 +25,6 @@ type Props = {
   onCancel: () => Promise<void>;
 };
 
-type TimelineItem =
-  | { key: string; kind: "user"; content: string }
-  | { key: string; kind: "reasoning"; runId: string; text: string }
-  | { key: string; kind: "assistant"; runId: string; text: string }
-  | {
-      key: string;
-      kind: "tool";
-      name: string;
-      args: unknown;
-      finished?: TimelineEvent;
-      /** 所在 run 已结束（失败/取消/重启中断）但缺少工具结果。 */
-      interrupted?: boolean;
-    }
-  | { key: string; kind: "file"; path: string; summary: string }
-  | {
-      key: string;
-      kind: "summary";
-      compressedMessages: number;
-      summaryLength: number;
-    }
-  | { key: string; kind: "final"; summary: string }
-  | { key: string; kind: "failure"; message: string }
-  | { key: string; kind: "cancelled" };
-
 const TOOL_LABELS: Record<string, string> = {
   list_files: "查看文件列表",
   read_file: "读取文件",
@@ -46,119 +33,6 @@ const TOOL_LABELS: Record<string, string> = {
   delete_file: "删除文件",
   finish: "结束本轮",
 };
-
-function buildTimeline(events: TimelineEvent[]): TimelineItem[] {
-  const finishedByCall = new Map<string, TimelineEvent>();
-  const terminalRuns = new Set<string>();
-  for (const event of events) {
-    if (event.type === "tool.finished" && event.callId) {
-      finishedByCall.set(`${event.runId ?? ""}:${event.callId}`, event);
-    }
-    if (isTerminalRunEventType(event.type) && event.runId) {
-      terminalRuns.add(event.runId);
-    }
-  }
-
-  const items: TimelineItem[] = [];
-  for (const event of events) {
-    switch (event.type) {
-      case "run.started":
-        items.push({
-          key: `user-${event.seq}`,
-          kind: "user",
-          content: event.content ?? "",
-        });
-        break;
-      case "reasoning.delta": {
-        const text = event.text ?? "";
-        if (!text) break;
-        const last = items[items.length - 1];
-        if (last && last.kind === "reasoning" && last.runId === event.runId) {
-          last.text += text;
-        } else {
-          items.push({
-            key: `reasoning-${event.seq}`,
-            kind: "reasoning",
-            runId: event.runId ?? "",
-            text,
-          });
-        }
-        break;
-      }
-      case "assistant.delta": {
-        const text = event.text ?? "";
-        if (!text) break;
-        const last = items[items.length - 1];
-        if (last && last.kind === "assistant" && last.runId === event.runId) {
-          last.text += text;
-        } else {
-          items.push({
-            key: `assistant-${event.seq}`,
-            kind: "assistant",
-            runId: event.runId ?? "",
-            text,
-          });
-        }
-        break;
-      }
-      case "tool.started": {
-        if (!event.callId) break;
-        const finished = finishedByCall.get(`${event.runId ?? ""}:${event.callId}`);
-        items.push({
-          key: `tool-${event.seq}`,
-          kind: "tool",
-          name: event.name ?? "工具",
-          args: event.args,
-          finished,
-          // 重启/异常中断时工具结果可能没来得及落盘；run 已终态就不应再显示“执行中”。
-          interrupted:
-            !finished && Boolean(event.runId && terminalRuns.has(event.runId)),
-        });
-        break;
-      }
-      case "file.changed":
-        if (!event.path) break;
-        items.push({
-          key: `file-${event.seq}`,
-          kind: "file",
-          path: event.path,
-          summary: event.summary ?? `已更新 ${event.path}`,
-        });
-        break;
-      case "context.summarized":
-        items.push({
-          key: `summary-${event.seq}`,
-          kind: "summary",
-          compressedMessages: event.compressedMessages ?? 0,
-          summaryLength: event.summaryLength ?? 0,
-        });
-        break;
-      case "run.finished":
-        items.push({
-          key: `final-${event.seq}`,
-          kind: "final",
-          summary: event.summary ?? "本轮已完成。",
-        });
-        break;
-      case "run.failed":
-        items.push({
-          key: `failure-${event.seq}`,
-          kind: "failure",
-          message: event.error ?? "运行失败。",
-        });
-        break;
-      case "run.cancelled":
-        items.push({
-          key: `cancelled-${event.seq}`,
-          kind: "cancelled",
-        });
-        break;
-      default:
-        break;
-    }
-  }
-  return items;
-}
 
 function formatArgs(args: unknown): string {
   if (args === undefined) return "{}";
@@ -170,6 +44,7 @@ function formatArgs(args: unknown): string {
 }
 
 function ToolCard({ item }: { item: Extract<TimelineItem, { kind: "tool" }> }) {
+  const [open, setOpen] = useState(false);
   const finished = item.finished;
   const failed = finished?.ok === false;
   const status = finished
@@ -186,7 +61,11 @@ function ToolCard({ item }: { item: Extract<TimelineItem, { kind: "tool" }> }) {
   const label = TOOL_LABELS[item.name] ?? item.name;
 
   return (
-    <details className={`tool-card${failed ? " is-error" : ""}`}>
+    <details
+      className={`tool-card${failed ? " is-error" : ""}`}
+      open={open}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
       <summary className="tool-summary">
         <span className="tool-name">{label}</span>
         <span className="tool-raw">{item.name}</span>
@@ -198,7 +77,9 @@ function ToolCard({ item }: { item: Extract<TimelineItem, { kind: "tool" }> }) {
       <div className="tool-body">
         <div className="tool-section">
           <span className="tool-section-label">参数</span>
-          <pre className="tool-pre">{formatArgs(item.args)}</pre>
+          {open ? (
+            <pre className="tool-pre">{formatArgs(item.args)}</pre>
+          ) : null}
         </div>
         {finished ? (
           <div className="tool-section">
@@ -212,6 +93,105 @@ function ToolCard({ item }: { item: Extract<TimelineItem, { kind: "tool" }> }) {
     </details>
   );
 }
+
+/**
+ * 每张时间线卡单独 memo：时间线 item 引用在增量更新中保持稳定，
+ * 流式追加时只有内容变化的尾部 item 会触发这张卡重新渲染。
+ */
+const TimelineRow = memo(function TimelineRow({
+  item,
+}: {
+  item: TimelineItem;
+}) {
+  switch (item.kind) {
+    case "user":
+      return (
+        <li className="timeline-item timeline-item-user">
+          <div className="user-bubble">
+            <span className="bubble-role">你</span>
+            <p className="message-text">{item.content}</p>
+          </div>
+        </li>
+      );
+    case "reasoning":
+      return (
+        <li className="timeline-item">
+          <details className="reasoning-card">
+            <summary className="reasoning-summary">思考</summary>
+            <p className="reasoning-text">{item.text}</p>
+          </details>
+        </li>
+      );
+    case "assistant":
+      return (
+        <li className="timeline-item">
+          <div className="assistant-note">
+            <span className="bubble-role">Agent</span>
+            <p className="message-text">{item.text}</p>
+          </div>
+        </li>
+      );
+    case "tool":
+      return (
+        <li className="timeline-item">
+          <ToolCard item={item} />
+        </li>
+      );
+    case "file":
+      return (
+        <li className="timeline-item">
+          <div className="file-card">
+            <div className="file-card-head">
+              <span className="file-badge">文件变更</span>
+              <code className="file-path">{item.path}</code>
+            </div>
+            <p className="file-summary">{item.summary}</p>
+          </div>
+        </li>
+      );
+    case "summary":
+      return (
+        <li className="timeline-item">
+          <div className="summary-card">
+            <span className="summary-badge">上下文摘要</span>
+            <p className="summary-text">
+              旧消息较长，已把 {item.compressedMessages} 条消息压缩成摘要（
+              {item.summaryLength} 字），后续对话会继续参考这些要点。
+            </p>
+          </div>
+        </li>
+      );
+    case "final":
+      return (
+        <li className="timeline-item">
+          <div className="final-card">
+            <span className="final-badge">本轮完成</span>
+            <p className="final-text">{item.summary}</p>
+          </div>
+        </li>
+      );
+    case "failure":
+      return (
+        <li className="timeline-item">
+          <div className="error-card">
+            <span className="error-badge">生成失败</span>
+            <p className="error-text">{item.message}</p>
+          </div>
+        </li>
+      );
+    case "cancelled":
+      return (
+        <li className="timeline-item">
+          <div className="cancelled-card">
+            <span className="cancelled-badge">已停止</span>
+            <p className="cancelled-text">
+              本轮已停止，已完成的步骤和文件都已保留，可以继续发送消息或直接试玩。
+            </p>
+          </div>
+        </li>
+      );
+  }
+});
 
 export function ChatPanel({
   game,
@@ -227,7 +207,33 @@ export function ChatPanel({
   const [cancelling, setCancelling] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const timelineRef = useRef<HTMLDivElement>(null);
-  const items = useMemo(() => buildTimeline(events), [events]);
+  const timelineStateRef = useRef<TimelineState | null>(null);
+  const gameId = game?.id ?? null;
+  const timeline = useMemo(() => {
+    const next = advanceTimeline(timelineStateRef.current, gameId, events);
+    timelineStateRef.current = next;
+    return next;
+  }, [gameId, events]);
+  // 已结算前缀的 React 元素只在有新的 run 开始时才重新生成；流式追加
+  // 只重建尾部元素。合并成一个扁平列表后，item 从尾部结算到前缀时 key
+  // 与位置都不变，React 会复用已有卡片（展开状态也不会丢）。
+  const settledElements = useMemo(
+    () =>
+      timeline.settled.map((item) => (
+        <TimelineRow key={item.key} item={item} />
+      )),
+    [timeline.settled],
+  );
+  const tailElements = useMemo(
+    () =>
+      timeline.tail.map((item) => <TimelineRow key={item.key} item={item} />),
+    [timeline.tail],
+  );
+  const itemElements = useMemo(
+    () => [...settledElements, ...tailElements],
+    [settledElements, tailElements],
+  );
+  const itemCount = timeline.settled.length + timeline.tail.length;
 
   useEffect(() => {
     setDraft("");
@@ -242,7 +248,7 @@ export function ChatPanel({
   useEffect(() => {
     const node = timelineRef.current;
     if (node) node.scrollTop = node.scrollHeight;
-  }, [events.length, items.length, running]);
+  }, [events.length, itemCount, running]);
 
   const canSend =
     Boolean(game) && !running && !sending && streamReady && !streamError;
@@ -327,7 +333,7 @@ export function ChatPanel({
               选择一个游戏后，在这里用中文描述你的想法，Agent 会帮你完成制作。
             </p>
           </div>
-        ) : items.length === 0 ? (
+        ) : itemCount === 0 ? (
           <div className="empty-state chat-empty">
             <p className="empty-title">还没有对话</p>
             <p className="empty-hint">
@@ -336,98 +342,7 @@ export function ChatPanel({
           </div>
         ) : (
           <ol className="timeline" aria-label="工作过程时间线">
-            {items.map((item) => {
-              switch (item.kind) {
-                case "user":
-                  return (
-                    <li
-                      key={item.key}
-                      className="timeline-item timeline-item-user"
-                    >
-                      <div className="user-bubble">
-                        <span className="bubble-role">你</span>
-                        <p className="message-text">{item.content}</p>
-                      </div>
-                    </li>
-                  );
-                case "reasoning":
-                  return (
-                    <li key={item.key} className="timeline-item">
-                      <details className="reasoning-card">
-                        <summary className="reasoning-summary">思考</summary>
-                        <p className="reasoning-text">{item.text}</p>
-                      </details>
-                    </li>
-                  );
-                case "assistant":
-                  return (
-                    <li key={item.key} className="timeline-item">
-                      <div className="assistant-note">
-                        <span className="bubble-role">Agent</span>
-                        <p className="message-text">{item.text}</p>
-                      </div>
-                    </li>
-                  );
-                case "tool":
-                  return (
-                    <li key={item.key} className="timeline-item">
-                      <ToolCard item={item} />
-                    </li>
-                  );
-                case "file":
-                  return (
-                    <li key={item.key} className="timeline-item">
-                      <div className="file-card">
-                        <div className="file-card-head">
-                          <span className="file-badge">文件变更</span>
-                          <code className="file-path">{item.path}</code>
-                        </div>
-                        <p className="file-summary">{item.summary}</p>
-                      </div>
-                    </li>
-                  );
-                case "summary":
-                  return (
-                    <li key={item.key} className="timeline-item">
-                      <div className="summary-card">
-                        <span className="summary-badge">上下文摘要</span>
-                        <p className="summary-text">
-                          旧消息较长，已把 {item.compressedMessages} 条消息压缩成摘要（{item.summaryLength} 字），后续对话会继续参考这些要点。
-                        </p>
-                      </div>
-                    </li>
-                  );
-                case "final":
-                  return (
-                    <li key={item.key} className="timeline-item">
-                      <div className="final-card">
-                        <span className="final-badge">本轮完成</span>
-                        <p className="final-text">{item.summary}</p>
-                      </div>
-                    </li>
-                  );
-                case "failure":
-                  return (
-                    <li key={item.key} className="timeline-item">
-                      <div className="error-card">
-                        <span className="error-badge">生成失败</span>
-                        <p className="error-text">{item.message}</p>
-                      </div>
-                    </li>
-                  );
-                case "cancelled":
-                  return (
-                    <li key={item.key} className="timeline-item">
-                      <div className="cancelled-card">
-                        <span className="cancelled-badge">已停止</span>
-                        <p className="cancelled-text">
-                          本轮已停止，已完成的步骤和文件都已保留，可以继续发送消息或直接试玩。
-                        </p>
-                      </div>
-                    </li>
-                  );
-              }
-            })}
+            {itemElements}
           </ol>
         )}
       </div>
