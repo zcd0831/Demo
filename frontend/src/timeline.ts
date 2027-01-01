@@ -26,7 +26,14 @@ export type TimelineItem =
     }
   | { key: string; kind: "final"; summary: string }
   | { key: string; kind: "failure"; message: string }
-  | { key: string; kind: "cancelled" };
+  | { key: string; kind: "cancelled" }
+  | {
+      key: string;
+      kind: "waiting";
+      runId: string;
+      /** run.started 的开始时间（epoch 毫秒）；旧事件缺失时为 null，降级为不显示秒数。 */
+      startedAt: number | null;
+    };
 
 export type TimelineState = {
   gameId: string | null;
