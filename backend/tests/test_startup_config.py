@@ -21,12 +21,16 @@ CONFIG_ENV_VARS = (
     "APP_PASSWORD",
     "GAME_AGENT_COOKIE_SECURE",
     "GAME_AGENT_SESSION_TTL_SECONDS",
+    "GAME_AGENT_CONTEXT_WINDOW_TOKENS",
     "LLM_MODE",
     "OPENAI_BASE_URL",
     "OPENAI_API_KEY",
     "OPENAI_MODEL",
     "OPENAI_TEMPERATURE",
     "OPENAI_MAX_TOKENS",
+    "GAME_AGENT_MAX_READ_CHARS",
+    "GAME_AGENT_MAX_TOOL_CALLS_PER_RUN",
+    "GAME_AGENT_RUN_TIMEOUT_SECONDS",
 )
 
 
@@ -175,6 +179,38 @@ def test_invalid_openai_numeric_config_fails_startup(
     assert name in result.stderr
 
 
+@pytest.mark.parametrize("value", ["0", "-5", "many", "1.5"])
+def test_invalid_context_window_fails_startup(tmp_path: Path, value: str) -> None:
+    result = start_backend(
+        {
+            "GAME_AGENT_DATA_DIR": str(tmp_path / "data"),
+            "APP_PASSWORD": "correct horse battery staple",
+            "LLM_MODE": "fake",
+            "GAME_AGENT_CONTEXT_WINDOW_TOKENS": value,
+        },
+        "--check",
+    )
+
+    assert result.returncode != 0
+    assert "启动失败" in result.stderr
+    assert "GAME_AGENT_CONTEXT_WINDOW_TOKENS" in result.stderr
+
+
+def test_valid_context_window_passes_startup_check(tmp_path: Path) -> None:
+    result = start_backend(
+        {
+            "GAME_AGENT_DATA_DIR": str(tmp_path / "data"),
+            "APP_PASSWORD": "correct horse battery staple",
+            "LLM_MODE": "fake",
+            "GAME_AGENT_CONTEXT_WINDOW_TOKENS": "64000",
+        },
+        "--check",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "配置检查通过" in result.stdout
+
+
 def test_repository_root_itself_fails_as_data_dir() -> None:
     result = start_backend(
         {
@@ -189,3 +225,86 @@ def test_repository_root_itself_fails_as_data_dir() -> None:
     assert "启动失败" in result.stderr
     assert "GAME_AGENT_DATA_DIR" in result.stderr
     assert "仓库" in result.stderr
+
+
+def test_run_limit_defaults_are_reported_by_startup_check(tmp_path: Path) -> None:
+    result = start_backend(
+        {
+            "GAME_AGENT_DATA_DIR": str(tmp_path / "data"),
+            "APP_PASSWORD": "correct horse battery staple",
+            "LLM_MODE": "fake",
+        },
+        "--check",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "配置检查通过。" in result.stdout
+    assert "单次读取字符数=100000" in result.stdout
+    assert "每轮工具调用上限=100" in result.stdout
+    assert "每轮超时秒数=600" in result.stdout
+
+
+def test_run_limit_overrides_are_reported_by_startup_check(tmp_path: Path) -> None:
+    result = start_backend(
+        {
+            "GAME_AGENT_DATA_DIR": str(tmp_path / "data"),
+            "APP_PASSWORD": "correct horse battery staple",
+            "LLM_MODE": "fake",
+            "GAME_AGENT_MAX_READ_CHARS": "1234",
+            "GAME_AGENT_MAX_TOOL_CALLS_PER_RUN": "7",
+            "GAME_AGENT_RUN_TIMEOUT_SECONDS": "45",
+        },
+        "--check",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "配置检查通过。" in result.stdout
+    assert "单次读取字符数=1234" in result.stdout
+    assert "每轮工具调用上限=7" in result.stdout
+    assert "每轮超时秒数=45" in result.stdout
+
+
+def test_run_limit_env_vars_are_accepted_by_startup_check(tmp_path: Path) -> None:
+    result = start_backend(
+        {
+            "GAME_AGENT_DATA_DIR": str(tmp_path / "data"),
+            "APP_PASSWORD": "correct horse battery staple",
+            "LLM_MODE": "fake",
+            "GAME_AGENT_MAX_READ_CHARS": "1234",
+            "GAME_AGENT_MAX_TOOL_CALLS_PER_RUN": "7",
+            "GAME_AGENT_RUN_TIMEOUT_SECONDS": "45",
+        },
+        "--check",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "配置检查通过" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("GAME_AGENT_MAX_READ_CHARS", "0"),
+        ("GAME_AGENT_MAX_READ_CHARS", "many"),
+        ("GAME_AGENT_MAX_TOOL_CALLS_PER_RUN", "0"),
+        ("GAME_AGENT_MAX_TOOL_CALLS_PER_RUN", "-3"),
+        ("GAME_AGENT_RUN_TIMEOUT_SECONDS", "0"),
+        ("GAME_AGENT_RUN_TIMEOUT_SECONDS", "1.5"),
+    ],
+)
+def test_invalid_run_limit_config_fails_startup(
+    tmp_path: Path, name: str, value: str
+) -> None:
+    result = start_backend(
+        {
+            "GAME_AGENT_DATA_DIR": str(tmp_path / "data"),
+            "APP_PASSWORD": "correct horse battery staple",
+            "LLM_MODE": "fake",
+            name: value,
+        },
+        "--check",
+    )
+
+    assert result.returncode != 0
+    assert "启动失败" in result.stderr
+    assert name in result.stderr

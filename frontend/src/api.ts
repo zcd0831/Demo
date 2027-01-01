@@ -122,9 +122,14 @@ export type TimelineEvent = {
   runId?: string;
   /** run.started：本轮用户消息。 */
   content?: string;
+  /**
+   * run.started：本轮开始时间；tool.progress：该调用首个参数分片的开始时间
+   * （均为 epoch 毫秒）；旧事件可能没有。
+   */
+  startedAt?: number;
   /** assistant.delta：旁白文本增量；reasoning.delta：思考内容增量。 */
   text?: string;
-  /** tool.started / tool.finished：工具调用标识与名称。 */
+  /** tool.started / tool.finished / tool.progress：工具调用标识与名称。 */
   callId?: string;
   name?: string;
   args?: unknown;
@@ -132,6 +137,9 @@ export type TimelineEvent = {
   result?: string;
   error?: string;
   durationMs?: number;
+  /** tool.progress：已累积的参数大小（字符数）与该调用已耗时（毫秒）。 */
+  argsChars?: number;
+  elapsedMs?: number;
   /** file.changed：变更路径与摘要。 */
   path?: string;
   summary?: string;

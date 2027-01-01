@@ -11,6 +11,7 @@ import time
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -32,25 +33,34 @@ from pydantic import BaseModel, field_validator
 
 from .agent import (
     FILE_CHANGE_TOOLS,
+    NO_CHANGE_SUMMARY,
     SYSTEM_PROMPT,
     TOOL_ERROR_PREFIX,
     MessageFactory,
+    ToolState,
     build_tool_middleware,
     build_tools,
     describe_model_error,
     normalize_game_path,
+    resolve_context_window_tokens,
+)
+from .config import (
+    DEFAULT_MAX_READ_CHARS,
+    DEFAULT_MAX_TOOL_CALLS_PER_RUN,
+    DEFAULT_RUN_TIMEOUT_SECONDS,
 )
 from .events import EventLog
 from .games import GameNotFound, GameStore
 from .storage import atomic_write
+from .tool_progress import ToolProgressRecorder
 
 logger = logging.getLogger(__name__)
 
 MESSAGES_FILENAME = "messages.json"
 
-# 每个 run 的硬边界：工具调用次数与总时长。
-MAX_TOOL_CALLS_PER_RUN = 50
-DEFAULT_RUN_TIMEOUT_SECONDS = 120.0
+# 摘要触发阈值占模型上下文窗口的比例。
+SUMMARIZE_AT_WINDOW_FRACTION = 0.8
+DEFAULT_MESSAGES_TO_KEEP = 20
 
 # 终态事件：出现后这个 run 不再被视为进行中。
 TERMINAL_EVENT_TYPES = frozenset({"run.finished", "run.failed", "run.cancelled"})
@@ -58,7 +68,7 @@ TERMINAL_EVENT_TYPES = frozenset({"run.finished", "run.failed", "run.cancelled"}
 INTERRUPTED_RUN_ERROR = "服务重启导致本轮运行中断，本轮已标记为失败；可以继续发送消息。"
 
 # 工具工厂可注入：生产使用 build_tools，测试可包一层慢工具验证取消时机。
-ToolsFactory = Callable[[Path], tuple[list, dict]]
+ToolsFactory = Callable[[Path], tuple[list, ToolState]]
 
 
 @dataclass(slots=True)
@@ -221,13 +231,20 @@ class RunManager:
         model_factory: MessageFactory,
         *,
         run_timeout_seconds: float = DEFAULT_RUN_TIMEOUT_SECONDS,
+        max_read_chars: int = DEFAULT_MAX_READ_CHARS,
+        max_tool_calls_per_run: int = DEFAULT_MAX_TOOL_CALLS_PER_RUN,
+        context_window_tokens: int | None = None,
         tools_factory: ToolsFactory | None = None,
     ) -> None:
         self._store = store
         self._events = events
         self._model_factory = model_factory
         self._run_timeout_seconds = run_timeout_seconds
-        self._tools_factory = tools_factory or build_tools
+        self._max_tool_calls_per_run = max_tool_calls_per_run
+        self._context_window_tokens = context_window_tokens
+        self._tools_factory = tools_factory or partial(
+            build_tools, max_read_chars=max_read_chars
+        )
         self._active: dict[str, _ActiveRun] = {}
         self._lock = threading.Lock()
 
@@ -311,7 +328,13 @@ class RunManager:
             _write_messages(game_dir, messages)
             self._events.append(
                 game_id,
-                {"type": "run.started", "runId": run_id, "content": content},
+                {
+                    "type": "run.started",
+                    "runId": run_id,
+                    "content": content,
+                    # 首字前占位按开始时间在线计时，也用于刷新/重连后的回放。
+                    "startedAt": int(time.time() * 1000),
+                },
             )
             self._active[game_id] = _ActiveRun(run_id=run_id, game_id=game_id)
             thread = threading.Thread(
@@ -409,21 +432,27 @@ class RunManager:
     ) -> None:
         tools, tool_state = self._tools_factory(game_dir)
         model = self._model_factory()
+        context_window = resolve_context_window_tokens(
+            model, self._context_window_tokens
+        )
+        summarize_after_tokens = max(
+            1, int(context_window * SUMMARIZE_AT_WINDOW_FRACTION)
+        )
         agent = create_agent(
             model=model,
             tools=tools,
             system_prompt=SYSTEM_PROMPT,
-            # 内置工具错误/重试中间件 + 长对话自动把旧消息压缩成摘要（保留最近 20 条；
-            # 摘要复用同一个模型实例）+ 工具调用次数上限。
+            # 内置工具错误/重试中间件 + 长对话自动把旧消息压缩成摘要（按模型窗口的
+            # 0.8 倍触发，保留最近 20 条；摘要复用同一个模型实例）+ 工具调用次数上限。
             middleware=[
                 *build_tool_middleware(),
                 SummarizationMiddleware(
                     model=model,
-                    trigger=("tokens", 20000),
-                    keep=("messages", 20),
+                    trigger=("tokens", summarize_after_tokens),
+                    keep=("messages", DEFAULT_MESSAGES_TO_KEEP),
                 ),
                 ToolCallLimitMiddleware(
-                    run_limit=MAX_TOOL_CALLS_PER_RUN,
+                    run_limit=self._max_tool_calls_per_run,
                     exit_behavior="error",
                 ),
             ],
@@ -461,7 +490,7 @@ class RunManager:
             error = f"运行超时（超过 {self._run_timeout_seconds:g} 秒），本轮已停止。"
         except ToolCallLimitExceededError:
             outcome = "failed"
-            error = f"本轮工具调用超过 {MAX_TOOL_CALLS_PER_RUN} 次上限，已停止。"
+            error = f"本轮工具调用超过 {self._max_tool_calls_per_run} 次上限，已停止。"
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - 模型或工具异常要落成可读失败
@@ -474,9 +503,13 @@ class RunManager:
         _write_messages(game_dir, final_messages)
 
         if outcome == "finished" and not tool_state["finish_summary"]:
-            # 只有通过 validate 的 finish 才记录 summary；自然结束不产生 run.finished。
-            outcome = "failed"
-            error = "本轮没有通过静态校验的 finish，请重试并重新调用 finish。"
+            if tool_state["file_changed"]:
+                # 本轮成功改过文件：必须有一次通过静态校验的 finish。
+                outcome = "failed"
+                error = "本轮没有通过静态校验的 finish，请重试并重新调用 finish。"
+            else:
+                # 纯对话轮次自然结束：未改动文件，无需静态校验。
+                tool_state["finish_summary"] = NO_CHANGE_SUMMARY
 
         if outcome == "finished":
             event = {
@@ -501,12 +534,16 @@ class RunManager:
         game_dir: Path,
         agent: Any,
         messages: list,
-        tool_state: dict[str, Any],
+        tool_state: ToolState,
         cancel_waiter: asyncio.Event,
         state: dict[str, Any],
     ) -> str:
         started_calls: dict[str, tuple[str, dict[str, Any], float]] = {}
         started_call_ids: set[str] = set()
+        # 工具参数进度由独立记录器累积与节流，这里只把它接到事件日志。
+        progress = ToolProgressRecorder(
+            run_id, lambda event: self._events.append(game_id, event)
+        )
         # 模型已经发出 tool_calls、工具步骤尚未整体完成时为 True。
         in_tool_step = False
         # 已收到某个步骤的 updates，在等对应的 values 把完整状态写回；
@@ -598,6 +635,10 @@ class RunManager:
                             game_id,
                             {"type": "assistant.delta", "runId": run_id, "text": text},
                         )
+                    if isinstance(message, AIMessageChunk):
+                        progress.record_chunks(
+                            getattr(message, "tool_call_chunks", None)
+                        )
                     continue
 
                 if kind == "updates":
@@ -623,7 +664,7 @@ class RunManager:
                                 ]
                                 if (
                                     len(started_call_ids) + len(new_calls)
-                                    > MAX_TOOL_CALLS_PER_RUN
+                                    > self._max_tool_calls_per_run
                                 ):
                                     # 这一批会被 ToolCallLimitMiddleware 拦下并
                                     # 使 run 失败，不能把未执行的调用记为已开始。
@@ -705,6 +746,9 @@ class RunManager:
                             if finish_requested or cancel_waiter.is_set():
                                 stopping_after_tool_step = True
                         elif node == "model":
+                            # 这条模型消息的流式分片已经结束，下一条消息的
+                            # tool_call_chunks 会重新从 index 0 开始编号。
+                            progress.reset_message()
                             awaiting_step_values = True
                     continue
 

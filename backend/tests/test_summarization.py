@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-import time
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -14,44 +14,18 @@ from pydantic import Field
 from app.agent import ScriptedChatModel
 from app.main import create_app
 from app.config import Settings
+from tests.helpers import (
+    create_game,
+    login,
+    read_events,
+    send_message,
+    wait_until_idle,
+)
 
 TEST_PASSWORD = "test-password-2f8c"
 LONG_MESSAGE = "请记住这些要求：" + "要做一个接星星的小游戏。" * 1250
 BIG_FILE_CONTENT = "x" * 7000
 SUMMARY_TEXT = "摘要标记：用户要做一个接星星的网页小游戏，已经完成了文件查看。"
-
-
-def login(client: TestClient, password: str) -> None:
-    response = client.post("/api/auth/login", json={"password": password})
-    assert response.status_code == 204
-
-
-def create_game(client: TestClient) -> str:
-    response = client.post("/api/games")
-    assert response.status_code == 201
-    return response.json()["id"]
-
-
-def send_message(client: TestClient, game_id: str, content: str) -> str:
-    response = client.post(f"/api/games/{game_id}/messages", json={"content": content})
-    assert response.status_code == 200, response.text
-    return response.json()["runId"]
-
-
-def wait_until_idle(client: TestClient, game_id: str, timeout: float = 30) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        response = client.get(f"/api/games/{game_id}")
-        assert response.status_code == 200
-        if response.json()["running"] is False:
-            return
-        time.sleep(0.02)
-    raise AssertionError(f"游戏 {game_id} 的 run 超时未结束")
-
-
-def read_events(tmp_path: Path, game_id: str) -> list[dict[str, Any]]:
-    path = tmp_path / "data" / "games" / game_id / "events.jsonl"
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
 
 
 def read_messages(tmp_path: Path, game_id: str) -> list:
@@ -152,12 +126,153 @@ def short_script(nonce: str) -> list[AIMessage]:
     ]
 
 
+def many_messages_script(nonce: str) -> list[AIMessage]:
+    """10 次 list_files 让消息数超过 20，而保留的近期消息本身很小。"""
+    steps: list[AIMessage] = []
+    for index in range(10):
+        steps.append(
+            AIMessage(
+                content="我再确认一下目录里的文件。",
+                tool_calls=[
+                    {
+                        "name": "list_files",
+                        "args": {},
+                        "id": f"call_list_{nonce}_{index}",
+                        "type": "tool_call",
+                    }
+                ],
+            )
+        )
+    steps.append(
+        AIMessage(
+            content="这一轮先到这里。",
+            tool_calls=[
+                {
+                    "name": "finish",
+                    "args": {"summary": "查看完文件列表，这一轮结束。"},
+                    "id": f"call_finish_{nonce}",
+                    "type": "tool_call",
+                }
+            ],
+        )
+    )
+    return steps
+
+
+def run_conversation(
+    tmp_path: Path,
+    script: list[AIMessage],
+    *,
+    context_window_tokens: int | None = None,
+    profile: dict[str, Any] | None = None,
+) -> tuple[list[dict[str, Any]], list[RecordingModel]]:
+    """用 HTTP/SSE 跑一轮对话，返回事件和注入的模型。"""
+    models: list[RecordingModel] = []
+
+    def factory() -> RecordingModel:
+        model = RecordingModel(
+            responses=script,
+            summary_responses=[AIMessage(content=SUMMARY_TEXT)],
+            profile=profile,
+        )
+        models.append(model)
+        return model
+
+    env = {
+        "GAME_AGENT_DATA_DIR": str(tmp_path / "data"),
+        "APP_PASSWORD": TEST_PASSWORD,
+        "LLM_MODE": "fake",
+    }
+    if context_window_tokens is not None:
+        env["GAME_AGENT_CONTEXT_WINDOW_TOKENS"] = str(context_window_tokens)
+
+    with TestClient(
+        create_app(Settings.from_env(env), model_factory=factory)
+    ) as client:
+        login(client, TEST_PASSWORD)
+        game_id = create_game(client)
+        send_message(client, game_id, LONG_MESSAGE)
+        wait_until_idle(client, game_id)
+        events = read_events(tmp_path, game_id)
+    return events, models
+
+
+def summarized_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [event for event in events if event["type"] == "context.summarized"]
+
+
+def test_low_context_window_triggers_summarization(tmp_path: Path) -> None:
+    # 4,000 token 窗口 → 0.8 倍阈值 3,200；对话约 4.1k token，保留的近期消息很小。
+    events, _ = run_conversation(
+        tmp_path, many_messages_script("low"), context_window_tokens=4_000
+    )
+
+    assert len(summarized_events(events)) == 1
+
+
+def test_high_context_window_skips_summarization(tmp_path: Path) -> None:
+    events, _ = run_conversation(
+        tmp_path, many_messages_script("high"), context_window_tokens=100_000
+    )
+
+    assert summarized_events(events) == []
+
+
+def test_model_profile_window_is_used_when_env_is_unset(tmp_path: Path) -> None:
+    # 环境变量未设置时，使用模型 profile 的 max_input_tokens（4,000 → 3,200）。
+    events, _ = run_conversation(
+        tmp_path,
+        many_messages_script("profile"),
+        profile={"max_input_tokens": 4_000},
+    )
+
+    assert len(summarized_events(events)) == 1
+
+
+def test_context_window_env_overrides_model_profile(tmp_path: Path) -> None:
+    # profile 的 4,000 会触发摘要，但环境变量 100,000 优先，因此不触发。
+    events, _ = run_conversation(
+        tmp_path,
+        many_messages_script("override"),
+        context_window_tokens=100_000,
+        profile={"max_input_tokens": 4_000},
+    )
+
+    assert summarized_events(events) == []
+
+
+def test_unknown_profile_falls_back_to_128k_with_warning(
+    tmp_path: Path, caplog: Any
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="app.agent"):
+        events, _ = run_conversation(tmp_path, long_context_script("fallback"))
+
+    # 21k token 的对话低于 128,000 × 0.8 = 102,400，不应触发摘要。
+    assert summarized_events(events) == []
+    warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno == logging.WARNING and record.name == "app.agent"
+    ]
+    assert any(
+        "GAME_AGENT_CONTEXT_WINDOW_TOKENS" in message and "128000" in message
+        for message in warnings
+    )
+    # 回退提示只在服务端日志，不进入时间线事件。
+    assert not any(
+        "GAME_AGENT_CONTEXT_WINDOW_TOKENS" in json.dumps(event, ensure_ascii=False)
+        or "128000" in json.dumps(event, ensure_ascii=False)
+        for event in events
+    )
+
+
 def test_long_conversation_is_summarized_and_next_round_continues(
     tmp_path: Path,
 ) -> None:
     models: list[RecordingModel] = []
     # 第一轮：10 次工具调用让消息数超过 20，长用户消息在下一轮前被压缩。
     # 第二轮：只做两次调用，验证加载摘要后不会重复摘要。
+    # 显式低窗口：25,000 × 0.8 = 20,000，保持这条测试原本依赖的摘要阈值。
     scripts = [long_context_script("first"), short_script("second")]
 
     def factory() -> RecordingModel:
@@ -176,6 +291,7 @@ def test_long_conversation_is_summarized_and_next_round_continues(
                 data_dir=tmp_path / "data",
                 app_password=TEST_PASSWORD,
                 llm_mode="fake",
+                context_window_tokens=25_000,
             ),
             model_factory=factory,
         )

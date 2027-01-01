@@ -23,6 +23,13 @@ DEFAULT_LLM_MODE = "openai"
 VALID_LLM_MODES = frozenset({"fake", "openai"})
 DEFAULT_OPENAI_TEMPERATURE = 0.3
 DEFAULT_OPENAI_MAX_TOKENS = 8192
+# 模型 profile 无法识别窗口且未显式配置时的摘要预算回退值。
+DEFAULT_CONTEXT_WINDOW_TOKENS = 128_000
+
+# 单次 read_file 的默认/上限字符数、每轮工具调用次数上限与每轮总超时（秒）。
+DEFAULT_MAX_READ_CHARS = 100_000
+DEFAULT_MAX_TOOL_CALLS_PER_RUN = 100
+DEFAULT_RUN_TIMEOUT_SECONDS = 600
 
 
 class ConfigError(RuntimeError):
@@ -37,17 +44,24 @@ class Settings:
     app_password: str
     cookie_secure: bool = False
     session_ttl_seconds: int = DEFAULT_SESSION_TTL_SECONDS
+    # 显式覆盖摘要预算的模型上下文窗口；未设置时使用模型 profile 或回退值。
+    context_window_tokens: int | None = None
     llm_mode: str = DEFAULT_LLM_MODE
     openai_base_url: str = ""
     openai_api_key: str = ""
     openai_model: str = ""
     openai_temperature: float = DEFAULT_OPENAI_TEMPERATURE
     openai_max_tokens: int = DEFAULT_OPENAI_MAX_TOKENS
+    max_read_chars: int = DEFAULT_MAX_READ_CHARS
+    max_tool_calls_per_run: int = DEFAULT_MAX_TOOL_CALLS_PER_RUN
+    run_timeout_seconds: int = DEFAULT_RUN_TIMEOUT_SECONDS
 
     def __post_init__(self) -> None:
         # Settings 是应用启动的唯一配置入口：无论来自环境变量还是直接构造，
         # 都在这里做同一份必填校验与数据目录位置校验。
         _validate_openai_config(self)
+        _validate_context_window_tokens(self)
+        _validate_run_limits(self)
         _reject_data_dir_in_repo(self.data_dir)
 
     @classmethod
@@ -69,12 +83,28 @@ class Settings:
             app_password=values["APP_PASSWORD"],
             cookie_secure=_read_bool(values, "GAME_AGENT_COOKIE_SECURE"),
             session_ttl_seconds=_read_ttl(values),
+            context_window_tokens=_read_optional_positive_int(
+                values, "GAME_AGENT_CONTEXT_WINDOW_TOKENS"
+            ),
             llm_mode=mode,
             openai_base_url=(values.get("OPENAI_BASE_URL") or "").strip(),
             openai_api_key=(values.get("OPENAI_API_KEY") or "").strip(),
             openai_model=(values.get("OPENAI_MODEL") or "").strip(),
             openai_temperature=_read_temperature(values),
             openai_max_tokens=_read_max_tokens(values),
+            max_read_chars=_read_positive_int(
+                values, "GAME_AGENT_MAX_READ_CHARS", DEFAULT_MAX_READ_CHARS
+            ),
+            max_tool_calls_per_run=_read_positive_int(
+                values,
+                "GAME_AGENT_MAX_TOOL_CALLS_PER_RUN",
+                DEFAULT_MAX_TOOL_CALLS_PER_RUN,
+            ),
+            run_timeout_seconds=_read_positive_int(
+                values,
+                "GAME_AGENT_RUN_TIMEOUT_SECONDS",
+                DEFAULT_RUN_TIMEOUT_SECONDS,
+            ),
         )
 
 
@@ -98,6 +128,38 @@ def _validate_openai_config(settings: Settings) -> None:
             "（当前 LLM_MODE=openai；如只想使用脚本化假模型可设置 LLM_MODE=fake）。"
             "请参考 .env.example 配置后重试。"
         )
+
+
+def _validate_context_window_tokens(settings: Settings) -> None:
+    """显式配置的上下文窗口必须是正整数；None 表示使用 profile 或回退值。"""
+    if settings.context_window_tokens is not None:
+        _require_positive_int(
+            settings.context_window_tokens, "GAME_AGENT_CONTEXT_WINDOW_TOKENS"
+        )
+
+
+def _validate_run_limits(settings: Settings) -> None:
+    """直接构造 Settings 时也保证运行上限是正整数。"""
+    _require_positive_int(settings.max_read_chars, "GAME_AGENT_MAX_READ_CHARS")
+    _require_positive_int(
+        settings.max_tool_calls_per_run, "GAME_AGENT_MAX_TOOL_CALLS_PER_RUN"
+    )
+    _require_positive_int(
+        settings.run_timeout_seconds,
+        "GAME_AGENT_RUN_TIMEOUT_SECONDS",
+        message="GAME_AGENT_RUN_TIMEOUT_SECONDS 必须是正整数（秒）。",
+    )
+
+
+def _is_positive_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _require_positive_int(
+    value: object, name: str, *, message: str | None = None
+) -> None:
+    if not _is_positive_int(value):
+        raise ConfigError(message or f"{name} 必须是正整数。")
 
 
 def repository_root() -> Path | None:
@@ -138,6 +200,28 @@ def _read_llm_mode(values: Mapping[str, str]) -> str:
     if raw not in VALID_LLM_MODES:
         raise ConfigError("LLM_MODE 必须是 fake 或 openai。")
     return raw
+
+
+def _read_optional_positive_int(
+    values: Mapping[str, str], name: str
+) -> int | None:
+    raw = (values.get(name) or "").strip()
+    if not raw:
+        return None
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ConfigError(f"{name} 必须是正整数。") from exc
+    if value <= 0:
+        raise ConfigError(f"{name} 必须是正整数。")
+    return value
+
+
+def _read_positive_int(
+    values: Mapping[str, str], name: str, default: int
+) -> int:
+    value = _read_optional_positive_int(values, name)
+    return default if value is None else value
 
 
 def _read_ttl(values: Mapping[str, str]) -> int:

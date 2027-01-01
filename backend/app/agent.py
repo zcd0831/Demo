@@ -8,9 +8,11 @@
 
 from __future__ import annotations
 
+import logging
 import secrets
 from collections.abc import Callable
 from pathlib import Path
+from typing import TypedDict
 
 import openai
 from langchain.agents.middleware import ToolErrorMiddleware, ToolRetryMiddleware
@@ -22,9 +24,16 @@ from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
 from pydantic import Field
 
-from .config import ConfigError, Settings
+from .config import (
+    ConfigError,
+    DEFAULT_CONTEXT_WINDOW_TOKENS,
+    DEFAULT_MAX_READ_CHARS,
+    Settings,
+)
 from .storage import atomic_write
 from .validation import validate_game
+
+logger = logging.getLogger(__name__)
 
 MessageFactory = Callable[[], BaseChatModel]
 
@@ -34,11 +43,19 @@ INTERNAL_FILES = frozenset({"meta.json", "messages.json", "events.jsonl"})
 ALLOWED_EXTENSIONS = frozenset({".html", ".js", ".css"})
 # 单个游戏所有游戏文件累计上限。
 MAX_GAME_BYTES = 3 * 1024 * 1024
-MAX_READ_CHARS = 30_000
 SAMPLE_GAME_PATH = Path(__file__).with_name("sample_game.html")
 # 会修改游戏文件的工具：run 据其成功结果发出 file.changed 事件。
 FILE_CHANGE_TOOLS = frozenset({"write_file", "edit_file", "delete_file"})
 TOOL_ERROR_PREFIX = "错误："
+# 本轮没有成功改动游戏文件时，自然结束的 run.finished 使用固定总结。
+NO_CHANGE_SUMMARY = "本轮未改动游戏文件。"
+
+
+class ToolState(TypedDict):
+    """本轮工具执行期间收集的状态：finish 小结与是否成功改动过游戏文件。"""
+
+    finish_summary: str | None
+    file_changed: bool
 
 
 def has_internal_segment(relative: str) -> bool:
@@ -48,6 +65,12 @@ def has_internal_segment(relative: str) -> bool:
 
 SYSTEM_PROMPT = """你是「小游戏工坊」的网页小游戏制作助手，用中文和用户交流。
 
+需求澄清：
+- 新游戏：如果用户的第一条需求还不够明确，先不要写任何文件。用 1–2 句话复述你的理解，再提出 2–4 个关键问题，每个问题都给出推荐默认值，然后等用户回复；用户回复后再开始开发；用户回复“就按默认做”时，按推荐默认值直接开始开发。
+- 如果用户的第一条需求已经足够具体，或者用户明确说“直接做”，就直接开始开发，不必为了澄清而停顿。
+- 修改已有游戏：先了解现有实现；只有需求有歧义时才提问，没有歧义的日常修改直接做。
+- 以上澄清流程只是软约束，不是硬性拦截：是否询问由你根据需求明确程度判断，你随时都可以按需要使用文件工具。
+
 工作方式：
 1. 先用 list_files 和 read_file 了解游戏目录当前有哪些文件，再决定怎么改；修改已有游戏时不要凭空覆盖。
 2. 用 write_file 写出完整的游戏文件，入口固定为 index.html，其他文件用相对路径引用（可以放在 css/、js/ 这类子目录里）。index.html 必须包含 <!doctype html>、<html>、<head>、<body> 基本结构且不能为空。
@@ -55,8 +78,8 @@ SYSTEM_PROMPT = """你是「小游戏工坊」的网页小游戏制作助手，�
 4. 只操作游戏目录内的 HTML / JS / CSS 文本文件；内部文件由系统管理，工具无法读写。单个游戏的所有游戏文件累计不能超过 3MB。
 5. 游戏必须可以直接试玩：有开始、结束和重新开始，支持键盘操作，也支持触屏，画面自适应视口。
 6. 游戏状态只保存在内存里；禁止使用 localStorage、sessionStorage、cookie、fetch、WebSocket，也不要引用任何外部网络资源或 CDN（HTML 属性、CSS 的 url()/@import、JS 的 import / 动态加载等都不能指向 http(s):// 或 // 地址）。
-7. 结束前先调用 validate() 做静态校验：它会检查 index.html、基本 HTML 结构、外部资源引用，并按 <script> 的 type 做 JavaScript 语法检查（module 用 .mjs，其余用 .cjs，经 node --check）。校验失败会返回可读错误，请按提示修复后再次 validate。
-8. 一轮结束时调用 finish(summary)，summary 用一两句中文说明这一轮做了什么。finish 内部会先执行 validate，校验不通过时本轮不会结束，而是把错误返回给你继续修复；只有校验通过才会结束本轮。"""
+7. 只有本轮成功改动了游戏文件（write_file / edit_file / delete_file），结束前才必须先调用 validate() 做静态校验：它会检查 index.html、基本 HTML 结构、外部资源引用，并按 <script> 的 type 做 JavaScript 语法检查（module 用 .mjs，其余用 .cjs，经 node --check）。校验失败会返回可读错误，请按提示修复后再次 validate。
+8. 一轮结束时调用 finish(summary)，summary 用一两句中文说明这一轮做了什么。若本轮成功改动了游戏文件，finish 内部会先执行 validate，校验不通过时本轮不会结束，而是把错误返回给你继续修复；只有校验通过才会结束本轮。若本轮没有改动游戏文件（例如只是在聊天或澄清需求），不需要调用 validate()，finish 会跳过校验；也可以不调用 finish，让本轮自然结束。"""
 
 
 # 摘要中间件用默认摘要提示词单独调用一次模型；假模型据此识别摘要请求，
@@ -151,7 +174,11 @@ def build_fake_responses() -> list[AIMessage]:
             tool_calls=[
                 {
                     "name": "read_file",
-                    "args": {"path": "index.html", "offset": 0, "limit": MAX_READ_CHARS},
+                    "args": {
+                        "path": "index.html",
+                        "offset": 0,
+                        "limit": DEFAULT_MAX_READ_CHARS,
+                    },
                     "id": f"call_read_{nonce}",
                     "type": "tool_call",
                 }
@@ -203,6 +230,29 @@ def build_model_factory(settings: Settings) -> MessageFactory:
 
         return build_openai_model
     raise ConfigError(f"不支持的 LLM_MODE：{settings.llm_mode!r}。")
+
+
+def resolve_context_window_tokens(
+    model: BaseChatModel, configured_tokens: int | None
+) -> int:
+    """按 环境变量 > 模型 profile 的 max_input_tokens > 128,000 解析窗口。"""
+    if configured_tokens is not None:
+        return configured_tokens
+    profile = getattr(model, "profile", None)
+    if isinstance(profile, dict):
+        max_input_tokens = profile.get("max_input_tokens")
+        if (
+            isinstance(max_input_tokens, int)
+            and not isinstance(max_input_tokens, bool)
+            and max_input_tokens > 0
+        ):
+            return max_input_tokens
+    logger.warning(
+        "模型 profile 无法识别 max_input_tokens，且未设置 "
+        "GAME_AGENT_CONTEXT_WINDOW_TOKENS；上下文窗口回退为 %s tokens。",
+        DEFAULT_CONTEXT_WINDOW_TOKENS,
+    )
+    return DEFAULT_CONTEXT_WINDOW_TOKENS
 
 
 # 工具实现只返回业务错误字符串，不会抛异常；只有真正的瞬时 I/O 异常值得重试，
@@ -285,10 +335,17 @@ def normalize_game_path(game_dir: Path, raw_path: str) -> str:
     return resolved.relative_to(game_dir).as_posix()
 
 
-def build_tools(game_dir: Path) -> tuple[list, dict[str, str | None]]:
+def build_tools(
+    game_dir: Path, *, max_read_chars: int = DEFAULT_MAX_READ_CHARS
+) -> tuple[list, ToolState]:
     """构造绑定到某个游戏目录的工具，并返回供 run 收集 finish 小结的状态。"""
     game_dir = game_dir.resolve()
-    state: dict[str, str | None] = {"finish_summary": None}
+    state: ToolState = {"finish_summary": None, "file_changed": False}
+
+    def record_file_change() -> None:
+        """成功改动文件后，之前 finish 的小结不再代表最终状态。"""
+        state["file_changed"] = True
+        state["finish_summary"] = None
 
     def resolve_path(raw_path: str) -> tuple[Path, str]:
         relative = normalize_game_path(game_dir, raw_path)
@@ -334,8 +391,10 @@ def build_tools(game_dir: Path) -> tuple[list, dict[str, str | None]]:
         return "\n".join(files) if files else "（目录为空）"
 
     @tool
-    def read_file(path: str, offset: int = 0, limit: int = MAX_READ_CHARS) -> str:
-        """读取游戏目录内的文本文件；offset 为起始字符，单次最多返回 30000 字符。"""
+    def read_file(
+        path: str, offset: int = 0, limit: int = max_read_chars
+    ) -> str:
+        """读取游戏目录内的文本文件；offset 为起始字符，单次最多返回配置的上限字符数。"""
         try:
             target, relative = resolve_path(path)
         except ValueError as exc:
@@ -347,7 +406,7 @@ def build_tools(game_dir: Path) -> tuple[list, dict[str, str | None]]:
         except (OSError, UnicodeDecodeError) as exc:
             return f"{TOOL_ERROR_PREFIX}无法读取 {relative}：{exc}"
         start = max(0, int(offset))
-        count = max(1, min(int(limit), MAX_READ_CHARS))
+        count = max(1, min(int(limit), max_read_chars))
         chunk = content[start : start + count]
         if start >= len(content):
             return "（已读到文件末尾）"
@@ -374,6 +433,7 @@ def build_tools(game_dir: Path) -> tuple[list, dict[str, str | None]]:
             atomic_write(target, data)
         except OSError as exc:
             return f"{TOOL_ERROR_PREFIX}写入 {relative} 失败：{exc}"
+        record_file_change()
         return f"已写入 {relative}（{len(data)} 字节）"
 
     @tool
@@ -419,6 +479,7 @@ def build_tools(game_dir: Path) -> tuple[list, dict[str, str | None]]:
             atomic_write(target, data)
         except OSError as exc:
             return f"{TOOL_ERROR_PREFIX}写入 {relative} 失败：{exc}"
+        record_file_change()
         replaced = occurrences if replace_all else 1
         return f"已修改 {relative}（替换 {replaced} 处）"
 
@@ -435,6 +496,7 @@ def build_tools(game_dir: Path) -> tuple[list, dict[str, str | None]]:
             target.unlink()
         except OSError as exc:
             return f"{TOOL_ERROR_PREFIX}删除 {relative} 失败：{exc}"
+        record_file_change()
         return f"已删除 {relative}"
 
     @tool
@@ -448,17 +510,21 @@ def build_tools(game_dir: Path) -> tuple[list, dict[str, str | None]]:
 
     @tool
     def finish(summary: str) -> str:
-        """结束本轮生成；summary 用一两句中文说明这一轮做了什么。校验未通过时不会结束本轮。"""
+        """结束本轮生成；summary 用一两句中文说明这一轮做了什么。
+
+        校验未通过时不会结束本轮；本轮未改动游戏文件时跳过校验。
+        """
         cleaned = summary.strip() if isinstance(summary, str) else ""
         if not cleaned:
             return f"{TOOL_ERROR_PREFIX}finish 需要提供一两句中文说明。"
-        errors = validate_game(game_dir)
-        if errors:
-            detail = "\n".join(f"- {error}" for error in errors)
-            return (
-                f"{TOOL_ERROR_PREFIX}校验未通过，本轮尚未结束。"
-                f"请修复以下问题后再次调用 validate 或 finish：\n{detail}"
-            )
+        if state["file_changed"]:
+            errors = validate_game(game_dir)
+            if errors:
+                detail = "\n".join(f"- {error}" for error in errors)
+                return (
+                    f"{TOOL_ERROR_PREFIX}校验未通过，本轮尚未结束。"
+                    f"请修复以下问题后再次调用 validate 或 finish：\n{detail}"
+                )
         state["finish_summary"] = cleaned
         return f"已结束本轮：{cleaned}"
 
