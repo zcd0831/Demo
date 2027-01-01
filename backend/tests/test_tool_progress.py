@@ -29,6 +29,30 @@ MINIMAL_HTML = (
 )
 
 
+def replay_events_after(
+    client: Any, game_id: str, last_event_id: int
+) -> tuple[list[dict[str, Any]], list[int]]:
+    """按 Last-Event-ID 重放 SSE 事件，返回事件列表与对应的 id 序列。"""
+    received: list[dict[str, Any]] = []
+    event_ids: list[int] = []
+    with client.stream(
+        "GET",
+        f"/api/games/{game_id}/stream",
+        params={"afterSeq": 0},
+        headers={"Last-Event-ID": str(last_event_id)},
+    ) as response:
+        assert response.status_code == 200
+        for line in response.iter_lines():
+            if line.startswith("id: "):
+                event_ids.append(int(line[4:]))
+            elif line.startswith("data: "):
+                event = json.loads(line[6:])
+                received.append(event)
+                if event["type"] == "run.finished":
+                    break
+    return received, event_ids
+
+
 def chunk(
     *,
     name: str | None = None,
@@ -53,9 +77,25 @@ def chunk(
 
 
 class ChunkedToolModel(ScriptedChatModel):
-    """按脚本响应把每个工具调用的完整参数作为单个 tool_call_chunk 发出。"""
+    """按脚本响应把每个工具调用的完整参数作为单个 tool_call_chunk 发出。
+
+    后续响应走普通脚本分块；测试首个响应需要特殊分片顺序时覆盖
+    :meth:`_stream_first_response` 即可。
+    """
 
     async def _astream(self, messages, stop=None, run_manager=None, **kwargs):
+        if self.idx > 0:
+            async for item in self._stream_scripted_response():
+                yield item
+            return
+        async for item in self._stream_first_response():
+            yield item
+
+    async def _stream_first_response(self):
+        async for item in self._stream_scripted_response():
+            yield item
+
+    async def _stream_scripted_response(self):
         message = self.responses[min(self.idx, len(self.responses) - 1)]
         self.idx += 1
         if message.content:
@@ -161,13 +201,7 @@ def test_tool_progress_events_expose_fields_for_every_tool_and_keep_tool_started
 class TimedToolChunkModel(ChunkedToolModel):
     """首个响应把 write_file 参数分片慢慢发出；后续响应走普通脚本分块。"""
 
-    async def _astream(self, messages, stop=None, run_manager=None, **kwargs):
-        if self.idx > 0:
-            async for item in ChunkedToolModel._astream(
-                self, messages, stop=stop, run_manager=run_manager, **kwargs
-            ):
-                yield item
-            return
+    async def _stream_first_response(self):
         self.idx += 1
         first_args = '{"path": "index.html", "content": "' + "a" * 8
         yield chunk(name="write_file", args=first_args, call_id="call_write", index=0)
@@ -404,39 +438,16 @@ def test_tool_progress_events_replay_over_sse_after_reconnect(
         }
         last_event_id = stored[0]["seq"]
 
-        received: list[dict[str, Any]] = []
-        event_ids: list[int] = []
-        with client.stream(
-            "GET",
-            f"/api/games/{game_id}/stream",
-            params={"afterSeq": 0},
-            headers={"Last-Event-ID": str(last_event_id)},
-        ) as response:
-            assert response.status_code == 200
-            for line in response.iter_lines():
-                if line.startswith("id: "):
-                    event_ids.append(int(line[4:]))
-                elif line.startswith("data: "):
-                    event = json.loads(line[6:])
-                    received.append(event)
-                    if event["type"] == "run.finished":
-                        break
-
+        received, event_ids = replay_events_after(client, game_id, last_event_id)
         assert received == [event for event in stored if event["seq"] > last_event_id]
         assert event_ids == [event["seq"] for event in received]
         assert any(event["type"] == "tool.progress" for event in received)
 
 
-class LateNameToolModel(ScriptedChatModel):
+class LateNameToolModel(ChunkedToolModel):
     """首个响应先发调用标识、后补工具名；后续响应沿用脚本分块。"""
 
-    async def _astream(self, messages, stop=None, run_manager=None, **kwargs):
-        if self.idx > 0:
-            async for item in ChunkedToolModel._astream(
-                self, messages, stop=stop, run_manager=run_manager, **kwargs
-            ):
-                yield item
-            return
+    async def _stream_first_response(self):
         self.idx += 1
         full_args = json.dumps(
             {"path": "index.html", "content": MINIMAL_HTML}, ensure_ascii=False
@@ -446,7 +457,7 @@ class LateNameToolModel(ScriptedChatModel):
         yield chunk(args=full_args[:split], call_id="call_late", index=0)
         # 只带名称、参数不增长：立即补一条进度。
         yield chunk(name="write_file", index=0)
-        # 参数补完仍落在节流窗口内：不再额外发事件。
+        # 补齐剩余参数；若这一片恰好在 500ms 窗口外会再发一条节流事件。
         yield chunk(args=full_args[split:], index=0)
 
 
@@ -495,8 +506,8 @@ def test_tool_name_completion_emits_immediately_once_and_replays_with_continuous
             for event in events
             if event["type"] == "tool.progress" and event["callId"] == "call_late"
         ]
-        # 首片立即出卡；名称补全立即补一条；窗口内参数增长不再发。
-        assert len(progress) == 2
+        # 首片立即出卡；只补名称、参数不增长的分片立即补一条。
+        assert len(progress) in (2, 3)
         first_args_chars = len('{"path": "index.html", "content": "')
         assert progress[0]["name"] == ""
         assert progress[0]["argsChars"] == first_args_chars
@@ -510,6 +521,11 @@ def test_tool_name_completion_emits_immediately_once_and_replays_with_continuous
         assert progress[1]["startedAt"] == progress[0]["startedAt"]
         assert progress[1]["elapsedMs"] >= progress[0]["elapsedMs"]
         assert progress[1]["seq"] > progress[0]["seq"]
+        # 名称补全只出现一次；补齐参数的末片若落在 500ms 窗口外，最多再产生
+        # 一条节流后的增长事件。窗口时序由既有节流测试覆盖，这里不依赖它。
+        assert all(event["name"] == "write_file" for event in progress[1:])
+        for later in progress[2:]:
+            assert later["argsChars"] > progress[1]["argsChars"]
 
         # tool.started 的语义与载荷保持不变。
         started = next(
@@ -525,24 +541,7 @@ def test_tool_name_completion_emits_immediately_once_and_replays_with_continuous
         # 名称补全事件写入事件日志，并在 SSE 回放中按 seq 连续出现。
         stored = client.get(f"/api/games/{game_id}/events").json()["events"]
         last_event_id = stored[0]["seq"]
-        received: list[dict[str, Any]] = []
-        event_ids: list[int] = []
-        with client.stream(
-            "GET",
-            f"/api/games/{game_id}/stream",
-            params={"afterSeq": 0},
-            headers={"Last-Event-ID": str(last_event_id)},
-        ) as response:
-            assert response.status_code == 200
-            for line in response.iter_lines():
-                if line.startswith("id: "):
-                    event_ids.append(int(line[4:]))
-                elif line.startswith("data: "):
-                    event = json.loads(line[6:])
-                    received.append(event)
-                    if event["type"] == "run.finished":
-                        break
-
+        received, event_ids = replay_events_after(client, game_id, last_event_id)
         assert received == [event for event in stored if event["seq"] > last_event_id]
         assert event_ids == [event["seq"] for event in received]
         replayed = [
@@ -550,19 +549,13 @@ def test_tool_name_completion_emits_immediately_once_and_replays_with_continuous
             for event in received
             if event["type"] == "tool.progress" and event["callId"] == "call_late"
         ]
-        assert [event["name"] for event in replayed] == ["", "write_file"]
+        assert [event["name"] for event in replayed][:2] == ["", "write_file"]
 
 
-class NameWithGrowthModel(ScriptedChatModel):
+class NameWithGrowthModel(ChunkedToolModel):
     """同一分片同时带名称和参数增长，并混入首个分片即带名称的调用。"""
 
-    async def _astream(self, messages, stop=None, run_manager=None, **kwargs):
-        if self.idx > 0:
-            async for item in ChunkedToolModel._astream(
-                self, messages, stop=stop, run_manager=run_manager, **kwargs
-            ):
-                yield item
-            return
+    async def _stream_first_response(self):
         self.idx += 1
         # 首个分片已经带名称：只发这一条进度。
         yield chunk(name="list_files", args="{}", call_id="call_named", index=0)

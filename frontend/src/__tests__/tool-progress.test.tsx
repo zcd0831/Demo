@@ -156,46 +156,7 @@ describe("工具调用进度", () => {
     expect(toolCards(container)).toHaveLength(1);
   });
 
-  it("tool.started 到达后同一张 pending 卡变成完整工具卡，不出现重复卡", async () => {
-    const { container } = await openWorkbench(
-      gameWith([
-        { seq: 1, type: "run.started", runId: "run-1", content: "写一个游戏" },
-      ]),
-    );
-    const stream = streamFor("game-1");
-    stream.push({
-      seq: 2,
-      type: "tool.progress",
-      runId: "run-1",
-      callId: "call-1",
-      name: "write_file",
-      argsChars: 99,
-      path: "index.html",
-      elapsedMs: 500,
-    });
-    await screen.findByText("正在生成参数…");
-    expect(pendingCards(container)).toHaveLength(1);
-    expect(toolCards(container)).toHaveLength(1);
-
-    stream.push({
-      seq: 3,
-      type: "tool.started",
-      runId: "run-1",
-      callId: "call-1",
-      name: "write_file",
-      args: { path: "index.html", content: "<!doctype html><html></html>" },
-    });
-
-    await waitFor(() => {
-      expect(screen.getByText("执行中…")).toBeInTheDocument();
-    });
-    expect(screen.queryByText("正在生成参数…")).not.toBeInTheDocument();
-    expect(toolCards(container)).toHaveLength(1);
-    expect(pendingCards(container)).toHaveLength(0);
-    expect(within(timeline()).getAllByText("写入文件")).toHaveLength(1);
-  });
-
-  it("名称补全前 pending 卡降级显示“工具”，同一 callId 补全后原地显示真实名称", async () => {
+  it("名称补全后 tool.started 到达时同一张 pending 卡变成完整工具卡，不出现重复卡", async () => {
     const { container } = await openWorkbench(
       gameWith([
         { seq: 1, type: "run.started", runId: "run-1", content: "写一个游戏" },
@@ -212,6 +173,7 @@ describe("工具调用进度", () => {
       elapsedMs: 100,
     });
     await screen.findByText(/已生成 10 字符/);
+    // 名称还没到时降级显示“工具”，仍只有一张 pending 卡。
     const unnamedCard = pendingCards(container)[0];
     expect(unnamedCard).toBeDefined();
     expect(unnamedCard.textContent).toContain("工具");
@@ -251,8 +213,9 @@ describe("工具调用进度", () => {
     await waitFor(() => {
       expect(screen.getByText("执行中…")).toBeInTheDocument();
     });
-    expect(pendingCards(container)).toHaveLength(0);
+    expect(screen.queryByText("正在生成参数…")).not.toBeInTheDocument();
     expect(toolCards(container)).toHaveLength(1);
+    expect(pendingCards(container)).toHaveLength(0);
     expect(within(timeline()).getAllByText("写入文件")).toHaveLength(1);
   });
 

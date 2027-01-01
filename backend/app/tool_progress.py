@@ -102,19 +102,18 @@ class ToolProgressRecorder:
                 # 首个分片立即发一条，让时间线在参数生成开始时就有反馈。
                 self._emit_progress(call_id, progress, now)
                 continue
-            name_completed = False
-            if isinstance(name, str) and name and not progress.name:
+            first_name_supplied = (
+                isinstance(name, str) and bool(name) and not progress.name
+            )
+            if first_name_supplied:
                 progress.name = name
-                name_completed = True
             if fragment:
                 progress.args += fragment
-            elif not name_completed:
-                # 参数没有增长：不发事件，也不发心跳。
-                continue
             # 名称首次补全立即发；同一分片带来的参数增长合并进这一条事件。
-            if (
-                name_completed
-                or now - progress.last_emitted_at >= TOOL_PROGRESS_INTERVAL_SECONDS
+            # 参数没有增长时不发事件，也不发心跳。
+            if first_name_supplied or (
+                fragment
+                and now - progress.last_emitted_at >= TOOL_PROGRESS_INTERVAL_SECONDS
             ):
                 self._emit_progress(call_id, progress, now)
 

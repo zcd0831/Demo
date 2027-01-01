@@ -349,6 +349,7 @@ game.example.com {
 - 主要行为测试走**后端 HTTP/SSE API**：`backend/tests/` 通过 ASGI 进程内接口驱动 FastAPI 应用，并在模型接入点注入按场景脚本化的假模型（与 `LLM_MODE=fake` 使用同一替换点）；测试使用临时数据目录和固定口令，不访问外部模型或网络 API。
 - 另有少量测试辅助，不改变“以 HTTP 行为断言”的原则：`test_startup_config.py` 直接启动 `python -m app --check` 验证进程级启动配置（缺失/非法环境变量、仓库内数据目录，以及解析出的运行上限默认值与覆盖值）；取消、超时与工具错误测试通过 `create_app` 的 `tools_factory`（注入慢工具或会抛异常的工具）与 `run_timeout_seconds` 缩短等待，断言仍基于 HTTP 响应、SSE 事件与落盘文件。工具/模型工厂的字段级断言不作为测试目标。
 - 本轮相关覆盖：纯对话结束语义（自然结束的固定 summary、无改动 `finish`、只读轮次、写入后校验与删除入口）在 `test_validate.py`；澄清工作流程与无文件改动轮次校验规则的系统提示在 `test_clarification.py`；摘要阈值与上下文窗口优先级/回退在 `test_summarization.py`；读取上限、工具调用次数与超时的行为在 `test_files.py` / `test_runs.py`；运行上限的默认值/覆盖值通过 `--check` 在 `test_startup_config.py` 中检查，四个新变量的非法值启动失败也在 `test_startup_config.py`。
+- 工具进度覆盖：模型流式生成参数期间的 pending 卡与 `tool.progress`（首片立即出卡、名称首次补全、无增长/重复名称不重发、500ms 节流、SSE 回放与 `tool.started` 转换）在 `test_tool_progress.py`；前端“工具”降级显示、同一 `callId` 原地补全名称与正式卡转换在 `tool-progress.test.tsx`。
 - 前端 App 级测试位于 `frontend/src/__tests__/`：渲染整个应用，只在 HTTP（`fetch`）与事件流（`EventSource`）边界换成内存假实现，用真实的 `sessionStorage` / `localStorage` 驱动刷新恢复与选中游戏恢复，断言用户可见页面与发出的请求；不启动后端或真实模型。前端不做浏览器 E2E 或像素级视觉回归，视觉改动在真实浏览器中按桌面与移动端宽度人工核对。
 - `make test` 运行后端 `pytest`、前端类型检查与前端 Vitest 测试；`make build` 验证生产构建。
 - 人工验证完整链路请用 `LLM_MODE=fake`：登录、新建、发消息、观察时间线、预览、停止/继续，全程不需要 API key；fake 模式固定一轮生成，不会展示澄清流程，澄清与上下文窗口需按真实模型说明人工验证。
