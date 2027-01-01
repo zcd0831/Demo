@@ -14,6 +14,7 @@ import {
   type TimelineItem,
   type TimelineState,
 } from "../timeline";
+import { useElapsedSeconds } from "../useElapsedSeconds";
 import { deriveWaitingItem } from "../waiting";
 import { WaitingCard } from "./WaitingCard";
 
@@ -49,22 +50,25 @@ function ToolCard({ item }: { item: Extract<TimelineItem, { kind: "tool" }> }) {
   const [open, setOpen] = useState(false);
   const pending = item.pending;
   const isPending = pending !== undefined;
-  // pending 卡自己按秒推进已耗时：计时状态留在卡片内部，避免整条时间线
-  // 每秒重新渲染一次。
-  const [elapsedMs, setElapsedMs] = useState(pending?.elapsedMs ?? 0);
+  // pending 卡按墙钟计时：优先使用 tool.progress.startedAt 作为绝对起点；
+  // 旧事件缺少该字段时从 elapsedMs 反推，并保留最早的反推起点。
+  // 计时状态留在卡片内部，避免每秒重渲染整条时间线。
+  const [pendingStartedAt, setPendingStartedAt] = useState<number | null>(() =>
+    pending ? (pending.startedAt ?? Date.now() - pending.elapsedMs) : null,
+  );
 
   useEffect(() => {
     if (pending === undefined) return;
-    setElapsedMs((current) => Math.max(current, pending.elapsedMs));
-  }, [pending, item.key]);
+    const anchor = pending.startedAt ?? Date.now() - pending.elapsedMs;
+    setPendingStartedAt((current) =>
+      current === null ? anchor : Math.min(current, anchor),
+    );
+  }, [pending]);
 
-  useEffect(() => {
-    if (!isPending || item.interrupted) return;
-    const timer = window.setInterval(() => {
-      setElapsedMs((current) => current + 1000);
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [isPending, item.interrupted, item.key]);
+  const elapsedSeconds = useElapsedSeconds(
+    isPending ? pendingStartedAt : null,
+    isPending && !item.interrupted,
+  );
 
   const finished = item.finished;
   const failed = finished?.ok === false;
@@ -80,65 +84,61 @@ function ToolCard({ item }: { item: Extract<TimelineItem, { kind: "tool" }> }) {
       ? ` · ${finished.durationMs} ms`
       : "";
   const label = TOOL_LABELS[item.name] ?? item.name;
-
-  if (pending) {
-    const pendingStatus = item.interrupted
+  const pendingStatus = pending
+    ? item.interrupted
       ? item.interruptedKind === "cancelled"
         ? "已取消（参数未生成完）"
         : "已中断（参数未生成完）"
-      : "正在生成参数…";
-    const elapsedSeconds = Math.max(0, Math.floor(elapsedMs / 1000));
-    return (
-      <details
-        className={`tool-card is-pending${item.interrupted ? " is-interrupted" : ""}`}
-        open={open}
-        onToggle={(event) => setOpen(event.currentTarget.open)}
-      >
-        <summary className="tool-summary">
-          <span className="tool-name">{label}</span>
-          <span className="tool-raw">{item.name}</span>
-          {pending.path ? (
-            <code className="tool-path">{pending.path}</code>
-          ) : null}
-          <span className="tool-progress">
-            已生成 {pending.argsChars} 字符 · 已耗时 {elapsedSeconds} 秒
-          </span>
-          <span className="tool-meta">{pendingStatus}</span>
-        </summary>
-      </details>
-    );
-  }
+      : "正在生成参数…"
+    : null;
+  const className = pending
+    ? `tool-card is-pending${item.interrupted ? " is-interrupted" : ""}`
+    : `tool-card${failed ? " is-error" : ""}`;
 
   return (
     <details
-      className={`tool-card${failed ? " is-error" : ""}`}
+      className={className}
       open={open}
       onToggle={(event) => setOpen(event.currentTarget.open)}
     >
       <summary className="tool-summary">
         <span className="tool-name">{label}</span>
         <span className="tool-raw">{item.name}</span>
+        {pending ? (
+          <>
+            {pending.path ? (
+              <code className="tool-path">{pending.path}</code>
+            ) : null}
+            <span className="tool-progress">
+              已生成 {pending.argsChars} 字符 · 已耗时 {elapsedSeconds ?? 0} 秒
+            </span>
+          </>
+        ) : null}
         <span className="tool-meta">
-          {status}
-          {duration}
+          {pending ? pendingStatus : status}
+          {pending ? null : duration}
         </span>
       </summary>
-      <div className="tool-body">
-        <div className="tool-section">
-          <span className="tool-section-label">参数</span>
-          {open ? (
-            <pre className="tool-pre">{formatArgs(item.args)}</pre>
+      {pending ? null : (
+        <div className="tool-body">
+          <div className="tool-section">
+            <span className="tool-section-label">参数</span>
+            {open ? (
+              <pre className="tool-pre">{formatArgs(item.args)}</pre>
+            ) : null}
+          </div>
+          {finished ? (
+            <div className="tool-section">
+              <span className="tool-section-label">
+                {failed ? "错误" : "结果"}
+              </span>
+              <pre className="tool-pre">
+                {failed ? finished.error ?? "" : finished.result ?? ""}
+              </pre>
+            </div>
           ) : null}
         </div>
-        {finished ? (
-          <div className="tool-section">
-            <span className="tool-section-label">{failed ? "错误" : "结果"}</span>
-            <pre className="tool-pre">
-              {failed ? finished.error ?? "" : finished.result ?? ""}
-            </pre>
-          </div>
-        ) : null}
-      </div>
+      )}
     </details>
   );
 }
@@ -288,11 +288,11 @@ export function ChatPanel({
     () => [...settledElements, ...tailElements],
     [settledElements, tailElements],
   );
-  // 首字前占位不是事件，只从事件与运行状态推导；item 引用在等待期间保持
-  // 稳定，按秒计时只发生在 WaitingCard 内部，不重渲染整条时间线。
+  // 首字前占位不是事件，只从时间线状态与运行状态推导；item 引用在等待期间
+  // 保持稳定，按秒计时只发生在 WaitingCard 内部，不重渲染整条时间线。
   const waitingItem = useMemo(
-    () => deriveWaitingItem(events, running),
-    [events, running],
+    () => deriveWaitingItem(timeline, running),
+    [timeline, running],
   );
   const itemCount = timeline.settled.length + timeline.tail.length;
 

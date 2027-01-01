@@ -1,40 +1,12 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import type { TimelineEvent } from "../api";
-import { openHome } from "../test/appHarness";
-import { makeGame } from "../test/fakeBackend";
-import { FakeEventSource } from "../test/fakeEventSource";
-
-type HomeOptions = Parameters<typeof openHome>[0];
-
-async function openWorkbench(options: HomeOptions = {}) {
-  const app = await openHome(options);
-  await app.user.click(screen.getByRole("button", { name: "我的" }));
-  await app.user.click(screen.getByRole("menuitem", { name: "工作台" }));
-  await screen.findByRole("heading", { name: "游戏列表" });
-  return app;
-}
-
-function timeline() {
-  return screen.getByRole("list", { name: "工作过程时间线" });
-}
-
-function streamFor(gameId: string): FakeEventSource {
-  const stream = FakeEventSource.instances.find((candidate) =>
-    candidate.url.includes(`/api/games/${encodeURIComponent(gameId)}/stream`),
-  );
-  if (!stream) throw new Error(`没有找到 ${gameId} 的事件流`);
-  return stream;
-}
-
-function gameWith(events: TimelineEvent[], options: HomeOptions = {}) {
-  return {
-    games: [makeGame("game-1", "旧游戏")],
-    events: { "game-1": events },
-    ...options,
-  };
-}
+import {
+  gameWith,
+  openWorkbench,
+  streamFor,
+  timeline,
+} from "../test/appHarness";
 
 function pendingCards(container: HTMLElement): HTMLElement[] {
   return Array.from(container.querySelectorAll<HTMLElement>(".tool-card.is-pending"));
@@ -42,6 +14,12 @@ function pendingCards(container: HTMLElement): HTMLElement[] {
 
 function toolCards(container: HTMLElement): HTMLElement[] {
   return Array.from(container.querySelectorAll<HTMLElement>(".tool-card"));
+}
+
+function pendingElapsedSeconds(card: HTMLElement): number {
+  const text = within(card).getByText(/已耗时 \d+ 秒/).textContent ?? "";
+  const match = /已耗时 (\d+) 秒/.exec(text);
+  return match ? Number(match[1]) : Number.NaN;
 }
 
 describe("工具调用进度", () => {
@@ -103,6 +81,40 @@ describe("工具调用进度", () => {
       },
       { timeout: 3000 },
     );
+  });
+
+  it("刷新或重连后按 tool.progress.startedAt 还原已耗时，模型暂停时不跳回最后事件的 elapsedMs", async () => {
+    const startedAt = Date.now() - 30_000;
+    const { container } = await openWorkbench(
+      gameWith(
+        [
+          {
+            seq: 1,
+            type: "run.started",
+            runId: "run-1",
+            content: "写一个游戏",
+            startedAt,
+          },
+          {
+            seq: 2,
+            type: "tool.progress",
+            runId: "run-1",
+            callId: "call-1",
+            name: "write_file",
+            argsChars: 500,
+            path: "index.html",
+            elapsedMs: 500,
+            startedAt,
+          },
+        ],
+        true,
+      ),
+    );
+    await screen.findByText("正在生成参数…");
+    const card = pendingCards(container)[0];
+    // 最后一条进度只走了 0.5 秒，但模型已经暂停约 30 秒；刷新后要按
+    // 调用开始时间继续计时，而不是回到最后一条事件的 elapsedMs。
+    expect(pendingElapsedSeconds(card)).toBeGreaterThanOrEqual(29);
   });
 
   it("同一调用的后续进度只更新同一张 pending 卡：大小与路径随参数生成补齐", async () => {

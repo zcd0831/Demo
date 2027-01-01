@@ -6,14 +6,19 @@ Agent 工具调用；断言只观察工具结果、时间线事件与运行状�
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
 from langchain_core.messages import AIMessage
 
 from app.agent import ScriptedChatModel
-from tests.helpers import create_game, login, send_message, wait_until_idle
+from tests.helpers import (
+    create_game,
+    login,
+    read_events,
+    send_message,
+    wait_until_idle,
+)
 
 VALID_HTML = """<!doctype html>
 <html lang="zh-CN">
@@ -33,11 +38,6 @@ def tool_call(name: str, args: dict[str, Any], call_id: str) -> AIMessage:
         content="",
         tool_calls=[{"name": name, "args": args, "id": call_id, "type": "tool_call"}],
     )
-
-
-def read_events(tmp_path: Path, game_id: str) -> list[dict[str, Any]]:
-    path = tmp_path / "data" / "games" / game_id / "events.jsonl"
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
 
 
 def tool_results(events: list[dict[str, Any]], name: str) -> list[str]:

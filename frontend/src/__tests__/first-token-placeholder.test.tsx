@@ -2,45 +2,12 @@ import { screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import type { TimelineEvent } from "../api";
-import { openHome } from "../test/appHarness";
-import { makeGame } from "../test/fakeBackend";
-import { FakeEventSource } from "../test/fakeEventSource";
-
-type HomeOptions = Parameters<typeof openHome>[0];
-
-async function openWorkbench(options: HomeOptions = {}) {
-  const app = await openHome(options);
-  await app.user.click(screen.getByRole("button", { name: "我的" }));
-  await app.user.click(screen.getByRole("menuitem", { name: "工作台" }));
-  await screen.findByRole("heading", { name: "游戏列表" });
-  return app;
-}
-
-function timeline() {
-  return screen.getByRole("list", { name: "工作过程时间线" });
-}
-
-function streamFor(gameId: string): FakeEventSource {
-  const stream = FakeEventSource.instances.find((candidate) =>
-    candidate.url.includes(
-      `/api/games/${encodeURIComponent(gameId)}/stream`,
-    ),
-  );
-  if (!stream) throw new Error(`没有找到 ${gameId} 的事件流`);
-  return stream;
-}
-
-function gameWith(
-  events: TimelineEvent[],
-  running = false,
-  options: HomeOptions = {},
-) {
-  return {
-    games: [makeGame("game-1", "测试游戏", { running })],
-    events: { "game-1": events },
-    ...options,
-  };
-}
+import {
+  gameWith,
+  openWorkbench,
+  streamFor,
+  timeline,
+} from "../test/appHarness";
 
 function currentWaitSeconds(): number {
   const text = within(timeline()).getByText(/已等待 \d+ 秒/).textContent ?? "";
@@ -102,15 +69,7 @@ describe("首字前等待占位", () => {
 
   it("运行中的 run.started 经 SSE 到达后立即显示占位，终态事件后消失", async () => {
     await openWorkbench(gameWith([], true));
-    await waitFor(() => {
-      expect(
-        FakeEventSource.instances.some((candidate) =>
-          candidate.url.includes("/api/games/game-1/stream"),
-        ),
-      ).toBe(true);
-    });
-
-    const stream = streamFor("game-1");
+    const stream = await waitFor(() => streamFor("game-1"));
     stream.push({
       seq: 1,
       type: "run.started",
@@ -152,11 +111,6 @@ describe("首字前等待占位", () => {
       { seq: 2, type: "tool.progress", runId: "run-1" },
       null,
     ],
-    [
-      "思考增量",
-      { seq: 2, type: "reasoning.delta", runId: "run-1", text: "先想清楚" },
-      "先想清楚",
-    ],
   ])("收到%s后占位被真实内容替换", async (_label, event, expectedText) => {
     await openWorkbench(
       gameWith(
@@ -182,6 +136,47 @@ describe("首字前等待占位", () => {
     if (expectedText) {
       expect(await within(list).findByText(expectedText)).toBeInTheDocument();
     }
+  });
+
+  it("思考增量显示思考卡但不替换首字前占位，旁白到达后才替换", async () => {
+    await openWorkbench(
+      gameWith(
+        [
+          {
+            seq: 1,
+            type: "run.started",
+            runId: "run-1",
+            content: "做游戏",
+            startedAt: Date.now() - 1000,
+          },
+        ],
+        true,
+      ),
+    );
+    const list = await screen.findByRole("list", { name: "工作过程时间线" });
+    expect(within(list).getByText("准备中")).toBeInTheDocument();
+
+    const stream = streamFor("game-1");
+    stream.push({
+      seq: 2,
+      type: "reasoning.delta",
+      runId: "run-1",
+      text: "先想清楚",
+    });
+    // 思考内容照常显示，但按 spec 它不替换首字前占位。
+    expect(await within(list).findByText("先想清楚")).toBeInTheDocument();
+    expect(within(list).getByText("准备中")).toBeInTheDocument();
+
+    stream.push({
+      seq: 3,
+      type: "assistant.delta",
+      runId: "run-1",
+      text: "开始制作",
+    });
+    await waitFor(() => {
+      expect(within(list).queryByText("准备中")).not.toBeInTheDocument();
+    });
+    expect(await within(list).findByText("开始制作")).toBeInTheDocument();
   });
 
   it.each<[string, TimelineEvent, string]>([
@@ -267,5 +262,35 @@ describe("首字前等待占位", () => {
       expect(within(list).queryByText("准备中")).not.toBeInTheDocument();
     });
     expect(await within(list).findByText("读取文件")).toBeInTheDocument();
+  });
+
+  it("占位把 live region 放在静态“准备中”徽标上，不随秒数文本播报", async () => {
+    await openWorkbench(
+      gameWith(
+        [
+          {
+            seq: 1,
+            type: "run.started",
+            runId: "run-1",
+            content: "做游戏",
+            startedAt: Date.now() - 1000,
+          },
+        ],
+        true,
+      ),
+    );
+    const list = await screen.findByRole("list", { name: "工作过程时间线" });
+    const badge = within(list).getByText("准备中");
+    expect(badge).toHaveAttribute("role", "status");
+    expect(badge).toHaveAttribute("aria-live", "polite");
+    const card = badge.closest(".waiting-card");
+    expect(card).not.toBeNull();
+    expect(card).not.toHaveAttribute("role");
+    // 每秒变化的等待秒数文本不在 live region 内。
+    expect(
+      within(card as HTMLElement)
+        .getByText(/已等待 \d+ 秒/)
+        .closest("[role='status']"),
+    ).toBeNull();
   });
 });

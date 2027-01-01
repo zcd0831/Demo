@@ -18,14 +18,15 @@ from langchain_core.messages import AIMessage, AIMessageChunk
 from langchain_core.outputs import ChatGenerationChunk
 
 from app.agent import ScriptedChatModel, build_fake_responses
-from tests.helpers import create_game, login, send_message, wait_until_idle
+from tests.helpers import (
+    create_game,
+    login,
+    read_events,
+    send_message,
+    wait_until_idle,
+)
 
 DEFAULT_MESSAGE = "做一个接星星的小游戏"
-
-
-def read_events(tmp_path: Path, game_id: str) -> list[dict[str, Any]]:
-    path = tmp_path / "data" / "games" / game_id / "events.jsonl"
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
 
 
 class ReasoningStreamModel(ScriptedChatModel):

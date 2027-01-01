@@ -20,6 +20,8 @@ export type TimelineItem =
         argsChars: number;
         path?: string;
         elapsedMs: number;
+        /** 该调用首个参数分片的开始时间（epoch 毫秒）；旧事件缺失时由前端反推。 */
+        startedAt?: number;
       };
       /** 内部字段：只用于把同一调用的 finished 事件对应回这张卡，不渲染。 */
       runId: string;
@@ -38,7 +40,6 @@ export type TimelineItem =
   | {
       key: string;
       kind: "waiting";
-      runId: string;
       /** run.started 的开始时间（epoch 毫秒）；旧事件缺失时为 null，降级为不显示秒数。 */
       startedAt: number | null;
     };
@@ -51,6 +52,10 @@ export type TimelineState = {
   settled: TimelineItem[];
   /** 正在流式追加的尾部：最后一个 run 的 item，可能随新事件增长或更新。 */
   tail: TimelineItem[];
+  /** 最近一个 run.started 事件；首字前占位据此判断 run 边界与开始时间。 */
+  lastRunStarted: TimelineEvent | null;
+  /** 最后一个 run 是否已经出现可替换首字前占位的内容（非空旁白或任意 tool.* 事件）。 */
+  lastRunHasContent: boolean;
   finishedByCall: Map<string, TimelineEvent>;
   terminalRuns: Set<string>;
   /** 已经出现过 tool.started 的调用；之后的进度事件只用于展示前过滤，不再新增卡。 */
@@ -64,6 +69,8 @@ function emptyTimelineState(gameId: string | null): TimelineState {
     lastSeq: 0,
     settled: [],
     tail: [],
+    lastRunStarted: null,
+    lastRunHasContent: false,
     finishedByCall: new Map(),
     terminalRuns: new Set(),
     startedCalls: new Set(),
@@ -98,6 +105,8 @@ export function advanceTimeline(
   let finishedByCall = base.finishedByCall;
   let terminalRuns = base.terminalRuns;
   let startedCalls = base.startedCalls;
+  let lastRunStarted = base.lastRunStarted;
+  let lastRunHasContent = base.lastRunHasContent;
   // 重新开始时 base 的集合都是新建的，可以直接写；继续追加时按需复制，
   // 保证不会改动已经渲染给 React 的旧状态。
   let settledOwned = !canContinue;
@@ -203,6 +212,14 @@ export function advanceTimeline(
       );
     }
 
+    // 首字前占位只被非空旁白或任意工具事件替换；思考内容不参与。
+    if (
+      event.type.startsWith("tool.") ||
+      (event.type === "assistant.delta" && Boolean(event.text))
+    ) {
+      lastRunHasContent = true;
+    }
+
     switch (event.type) {
       case "run.started": {
         // 新的 run 开始后，上一个 run 的 item 就全部结算了；item 引用保持不变。
@@ -214,6 +231,8 @@ export function advanceTimeline(
           { key: `user-${event.seq}`, kind: "user", content: event.content ?? "" },
         ];
         tailOwned = true;
+        lastRunStarted = event;
+        lastRunHasContent = false;
         break;
       }
       case "reasoning.delta": {
@@ -267,6 +286,10 @@ export function advanceTimeline(
             : 0;
         const path =
           typeof event.path === "string" && event.path ? event.path : undefined;
+        const startedAt =
+          typeof event.startedAt === "number" && Number.isFinite(event.startedAt)
+            ? Math.floor(event.startedAt)
+            : undefined;
         const name = event.name || "工具";
         let pendingIndex = -1;
         for (let index = 0; index < tail.length; index += 1) {
@@ -280,15 +303,23 @@ export function advanceTimeline(
           const existing = tail[pendingIndex];
           if (existing.kind !== "tool" || !existing.pending) break;
           const previous = existing.pending;
+          const nextStartedAt =
+            previous.startedAt === undefined
+              ? startedAt
+              : startedAt === undefined
+                ? previous.startedAt
+                : Math.min(previous.startedAt, startedAt);
           const next = {
             argsChars: Math.max(previous.argsChars, argsChars),
             path: path ?? previous.path,
             elapsedMs: Math.max(previous.elapsedMs, elapsedMs),
+            startedAt: nextStartedAt,
           };
           if (
             next.argsChars === previous.argsChars &&
             next.path === previous.path &&
             next.elapsedMs === previous.elapsedMs &&
+            next.startedAt === previous.startedAt &&
             name === existing.name
           ) {
             break;
@@ -302,7 +333,7 @@ export function advanceTimeline(
             kind: "tool",
             name,
             args: undefined,
-            pending: { argsChars, path, elapsedMs },
+            pending: { argsChars, path, elapsedMs, startedAt },
             runId: event.runId ?? "",
             callKey,
           });
@@ -414,6 +445,8 @@ export function advanceTimeline(
     lastSeq: events[events.length - 1]?.seq ?? 0,
     settled,
     tail,
+    lastRunStarted,
+    lastRunHasContent,
     finishedByCall,
     terminalRuns,
     startedCalls,

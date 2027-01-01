@@ -16,7 +16,13 @@ from langchain_core.messages import AIMessage
 from app.agent import ScriptedChatModel
 from app.config import Settings
 from app.main import create_app
-from tests.helpers import create_game, login, send_message, wait_until_idle
+from tests.helpers import (
+    create_game,
+    login,
+    read_events,
+    send_message,
+    wait_until_idle,
+)
 
 INDEX_HTML = """<!doctype html>
 <html lang="zh-CN">
@@ -47,11 +53,6 @@ def tool_call(name: str, args: dict[str, Any], call_id: str) -> AIMessage:
 
 def finish(call_id: str = "call_finish") -> AIMessage:
     return tool_call("finish", {"summary": "本轮已完成。"}, call_id)
-
-
-def read_events(tmp_path: Path, game_id: str) -> list[dict[str, Any]]:
-    path = tmp_path / "data" / "games" / game_id / "events.jsonl"
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
 
 
 def tool_results(events: list[dict[str, Any]], name: str) -> list[str]:

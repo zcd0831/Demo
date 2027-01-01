@@ -25,7 +25,14 @@ from pydantic import Field
 from app.agent import ScriptedChatModel, build_fake_responses, build_tools
 from app.config import Settings
 from app.main import create_app
-from tests.helpers import create_game, login, send_message, wait_until_idle
+from tests.helpers import (
+    create_game,
+    login,
+    read_events,
+    send_message,
+    wait_for_event,
+    wait_until_idle,
+)
 
 DEFAULT_MESSAGE = "做一个接星星的小游戏"
 MINIMAL_HTML = (
@@ -34,32 +41,9 @@ MINIMAL_HTML = (
 )
 
 
-def read_events(tmp_path: Path, game_id: str) -> list[dict[str, Any]]:
-    path = tmp_path / "data" / "games" / game_id / "events.jsonl"
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
-
-
 def read_messages(tmp_path: Path, game_id: str) -> list:
     path = tmp_path / "data" / "games" / game_id / "messages.json"
     return messages_from_dict(json.loads(path.read_text(encoding="utf-8")))
-
-
-def wait_for_event(
-    tmp_path: Path,
-    game_id: str,
-    predicate: Any,
-    timeout: float = 15,
-) -> dict[str, Any]:
-    """轮询持久化事件，等某个事件出现；事件先落盘再被 SSE 推送。"""
-    deadline = time.monotonic() + timeout
-    events_path = tmp_path / "data" / "games" / game_id / "events.jsonl"
-    while time.monotonic() < deadline:
-        if events_path.is_file():
-            for event in read_events(tmp_path, game_id):
-                if predicate(event):
-                    return event
-        time.sleep(0.02)
-    raise AssertionError(f"游戏 {game_id} 等待事件超时")
 
 
 def test_fake_mode_generates_playable_game_without_api_key(

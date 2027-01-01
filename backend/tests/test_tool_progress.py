@@ -14,17 +14,19 @@ from langchain_core.messages import AIMessage, AIMessageChunk
 from langchain_core.outputs import ChatGenerationChunk
 
 from app.agent import ScriptedChatModel
-from tests.helpers import create_game, login, send_message, wait_until_idle
+from tests.helpers import (
+    create_game,
+    login,
+    read_events,
+    send_message,
+    wait_for_event,
+    wait_until_idle,
+)
 
 MINIMAL_HTML = (
     "<!doctype html><html><head><title>进度</title></head>"
     "<body><canvas></canvas></body></html>"
 )
-
-
-def read_events(tmp_path: Path, game_id: str) -> list[dict[str, Any]]:
-    path = tmp_path / "data" / "games" / game_id / "events.jsonl"
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
 
 
 def chunk(
@@ -101,8 +103,10 @@ def test_tool_progress_events_expose_fields_for_every_tool_and_keep_tool_started
     with make_client(model_factory=factory) as client:
         login(client, password)
         game_id = create_game(client)
+        started_before = int(time.time() * 1000)
         run_id = send_message(client, game_id, "做一个游戏")
         wait_until_idle(client, game_id)
+        started_after = int(time.time() * 1000)
 
         events = read_events(tmp_path, game_id)
         assert [event["seq"] for event in events] == list(range(1, len(events) + 1))
@@ -110,6 +114,12 @@ def test_tool_progress_events_expose_fields_for_every_tool_and_keep_tool_started
         progress = [event for event in events if event["type"] == "tool.progress"]
         by_call = {event["callId"]: event for event in progress}
         assert set(by_call) == {"call_list", "call_write", "call_finish"}
+        # 每条进度都带该调用首个参数分片的 epoch 毫秒时间，供刷新/重连还原耗时。
+        assert all(
+            isinstance(event["startedAt"], int)
+            and started_before <= event["startedAt"] <= started_after
+            for event in progress
+        )
 
         list_progress = by_call["call_list"]
         assert list_progress["runId"] == run_id
@@ -229,27 +239,12 @@ def test_tool_progress_throttles_to_first_chunk_then_500ms_only_on_arg_growth(
         assert progress[1]["argsChars"] == expected_second
         assert progress[1]["path"] == "index.html"
         assert progress[1]["elapsedMs"] - progress[0]["elapsedMs"] >= 500
+        # 同一调用的所有进度共用首个分片的开始时间，不随每条事件漂移。
+        assert progress[1]["startedAt"] == progress[0]["startedAt"]
         assert any(
             event["type"] == "tool.started" and event["callId"] == "call_write"
             for event in events
         )
-
-
-def wait_for_event(
-    tmp_path: Path,
-    game_id: str,
-    predicate: Any,
-    timeout: float = 15,
-) -> dict[str, Any]:
-    deadline = time.monotonic() + timeout
-    path = tmp_path / "data" / "games" / game_id / "events.jsonl"
-    while time.monotonic() < deadline:
-        if path.is_file():
-            for event in read_events(tmp_path, game_id):
-                if predicate(event):
-                    return event
-        time.sleep(0.02)
-    raise AssertionError(f"游戏 {game_id} 等待事件超时")
 
 
 class HangingProgressModel(ScriptedChatModel):

@@ -14,17 +14,18 @@ from pydantic import Field
 from app.agent import ScriptedChatModel
 from app.main import create_app
 from app.config import Settings
-from tests.helpers import create_game, login, send_message, wait_until_idle
+from tests.helpers import (
+    create_game,
+    login,
+    read_events,
+    send_message,
+    wait_until_idle,
+)
 
 TEST_PASSWORD = "test-password-2f8c"
 LONG_MESSAGE = "请记住这些要求：" + "要做一个接星星的小游戏。" * 1250
 BIG_FILE_CONTENT = "x" * 7000
 SUMMARY_TEXT = "摘要标记：用户要做一个接星星的网页小游戏，已经完成了文件查看。"
-
-
-def read_events(tmp_path: Path, game_id: str) -> list[dict[str, Any]]:
-    path = tmp_path / "data" / "games" / game_id / "events.jsonl"
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
 
 
 def read_messages(tmp_path: Path, game_id: str) -> list:

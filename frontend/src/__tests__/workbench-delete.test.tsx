@@ -1,18 +1,8 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import { openHome } from "../test/appHarness";
+import { openWorkbench } from "../test/appHarness";
 import { makeGame } from "../test/fakeBackend";
-
-async function openWorkbench(options?: Parameters<typeof openHome>[0]) {
-  const app = await openHome(options);
-  await app.user.click(screen.getByRole("button", { name: "我的" }));
-  await app.user.click(screen.getByRole("menuitem", { name: "工作台" }));
-  const gamesPanel = await screen.findByRole("complementary", {
-    name: "游戏列表",
-  });
-  return { ...app, gamesPanel };
-}
 
 describe("工作台删除确认", () => {
   it("删除前显示应用内确认对话框，取消或按 Escape 关闭且不发送 DELETE", async () => {

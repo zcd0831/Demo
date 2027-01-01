@@ -2,41 +2,13 @@ import { screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import type { TimelineEvent } from "../api";
-import { openHome } from "../test/appHarness";
+import {
+  gameWith,
+  openWorkbench,
+  streamFor,
+  timeline,
+} from "../test/appHarness";
 import { makeGame } from "../test/fakeBackend";
-import { FakeEventSource } from "../test/fakeEventSource";
-
-type HomeOptions = Parameters<typeof openHome>[0];
-
-async function openWorkbench(options: HomeOptions = {}) {
-  const app = await openHome(options);
-  await app.user.click(screen.getByRole("button", { name: "我的" }));
-  await app.user.click(screen.getByRole("menuitem", { name: "工作台" }));
-  await screen.findByRole("heading", { name: "游戏列表" });
-  return app;
-}
-
-function timeline() {
-  return screen.getByRole("list", { name: "工作过程时间线" });
-}
-
-function streamFor(gameId: string): FakeEventSource {
-  const stream = FakeEventSource.instances.find((candidate) =>
-    candidate.url.includes(
-      `/api/games/${encodeURIComponent(gameId)}/stream`,
-    ),
-  );
-  if (!stream) throw new Error(`没有找到 ${gameId} 的事件流`);
-  return stream;
-}
-
-function gameWith(events: TimelineEvent[], options: HomeOptions = {}) {
-  return {
-    games: [makeGame("game-1", "旧游戏")],
-    events: { "game-1": events },
-    ...options,
-  };
-}
 
 function argsPre(card: HTMLElement): HTMLPreElement | null {
   return (
