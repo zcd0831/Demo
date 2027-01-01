@@ -13,6 +13,14 @@ export type TimelineItem =
       finished?: TimelineEvent;
       /** 所在 run 已结束（失败/取消/重启中断）但缺少工具结果。 */
       interrupted?: boolean;
+      /** 中断来源：取消显示“已取消”，失败/超时显示“已中断”；只影响 pending 卡文案。 */
+      interruptedKind?: "cancelled" | "interrupted";
+      /** 参数仍在生成时的进度；存在时这张卡显示为 pending 卡，不展示参数原文。 */
+      pending?: {
+        argsChars: number;
+        path?: string;
+        elapsedMs: number;
+      };
       /** 内部字段：只用于把同一调用的 finished 事件对应回这张卡，不渲染。 */
       runId: string;
       callKey: string;
@@ -38,6 +46,8 @@ export type TimelineState = {
   tail: TimelineItem[];
   finishedByCall: Map<string, TimelineEvent>;
   terminalRuns: Set<string>;
+  /** 已经出现过 tool.started 的调用；之后的进度事件只用于展示前过滤，不再新增卡。 */
+  startedCalls: Set<string>;
 };
 
 function emptyTimelineState(gameId: string | null): TimelineState {
@@ -49,6 +59,7 @@ function emptyTimelineState(gameId: string | null): TimelineState {
     tail: [],
     finishedByCall: new Map(),
     terminalRuns: new Set(),
+    startedCalls: new Set(),
   };
 }
 
@@ -79,12 +90,14 @@ export function advanceTimeline(
   let tail = base.tail;
   let finishedByCall = base.finishedByCall;
   let terminalRuns = base.terminalRuns;
+  let startedCalls = base.startedCalls;
   // 重新开始时 base 的集合都是新建的，可以直接写；继续追加时按需复制，
   // 保证不会改动已经渲染给 React 的旧状态。
   let settledOwned = !canContinue;
   let tailOwned = !canContinue;
   let finishedOwned = !canContinue;
   let terminalOwned = !canContinue;
+  let startedOwned = !canContinue;
 
   const ownSettled = () => {
     if (!settledOwned) {
@@ -110,12 +123,18 @@ export function advanceTimeline(
       terminalOwned = true;
     }
   };
+  const ownStarted = () => {
+    if (!startedOwned) {
+      startedCalls = new Set(startedCalls);
+      startedOwned = true;
+    }
+  };
 
   const applyFinishedToTools = (event: TimelineEvent) => {
     const key = callKeyOf(event);
     let found = false;
     for (const item of tail) {
-      if (item.kind === "tool" && item.callKey === key) {
+      if (item.kind === "tool" && item.callKey === key && !item.pending) {
         found = true;
         break;
       }
@@ -124,13 +143,16 @@ export function advanceTimeline(
     ownTail();
     for (let index = 0; index < tail.length; index += 1) {
       const item = tail[index];
-      if (item.kind === "tool" && item.callKey === key) {
+      if (item.kind === "tool" && item.callKey === key && !item.pending) {
         tail[index] = { ...item, finished: event, interrupted: false };
       }
     }
   };
 
-  const markRunInterrupted = (runId: string) => {
+  const markRunInterrupted = (
+    runId: string,
+    interruptedKind: "cancelled" | "interrupted",
+  ) => {
     let found = false;
     for (const item of tail) {
       if (
@@ -153,7 +175,7 @@ export function advanceTimeline(
         !item.finished &&
         !item.interrupted
       ) {
-        tail[index] = { ...item, interrupted: true };
+        tail[index] = { ...item, interrupted: true, interruptedKind };
       }
     }
   };
@@ -168,7 +190,10 @@ export function advanceTimeline(
     if (isTerminalRunEventType(event.type) && event.runId) {
       ownTerminal();
       terminalRuns.add(event.runId);
-      markRunInterrupted(event.runId);
+      markRunInterrupted(
+        event.runId,
+        event.type === "run.cancelled" ? "cancelled" : "interrupted",
+      );
     }
 
     switch (event.type) {
@@ -220,13 +245,89 @@ export function advanceTimeline(
         }
         break;
       }
+      case "tool.progress": {
+        if (!event.callId) break;
+        const callKey = callKeyOf(event);
+        // 已经有 tool.started 的调用只显示正式卡：回放/重连时忽略多余进度。
+        if (startedCalls.has(callKey)) break;
+        const argsChars =
+          typeof event.argsChars === "number" && Number.isFinite(event.argsChars)
+            ? Math.max(0, Math.floor(event.argsChars))
+            : 0;
+        const elapsedMs =
+          typeof event.elapsedMs === "number" && Number.isFinite(event.elapsedMs)
+            ? Math.max(0, Math.floor(event.elapsedMs))
+            : 0;
+        const path =
+          typeof event.path === "string" && event.path ? event.path : undefined;
+        const name = event.name || "工具";
+        let pendingIndex = -1;
+        for (let index = 0; index < tail.length; index += 1) {
+          const item = tail[index];
+          if (item.kind === "tool" && item.callKey === callKey && item.pending) {
+            pendingIndex = index;
+            break;
+          }
+        }
+        if (pendingIndex >= 0) {
+          const existing = tail[pendingIndex];
+          if (existing.kind !== "tool" || !existing.pending) break;
+          const previous = existing.pending;
+          const next = {
+            argsChars: Math.max(previous.argsChars, argsChars),
+            path: path ?? previous.path,
+            elapsedMs: Math.max(previous.elapsedMs, elapsedMs),
+          };
+          if (
+            next.argsChars === previous.argsChars &&
+            next.path === previous.path &&
+            next.elapsedMs === previous.elapsedMs &&
+            name === existing.name
+          ) {
+            break;
+          }
+          ownTail();
+          tail[pendingIndex] = { ...existing, name, pending: next };
+        } else {
+          ownTail();
+          tail.push({
+            key: `tool-${callKey}`,
+            kind: "tool",
+            name,
+            args: undefined,
+            pending: { argsChars, path, elapsedMs },
+            runId: event.runId ?? "",
+            callKey,
+          });
+        }
+        break;
+      }
       case "tool.started": {
         if (!event.callId) break;
         const callKey = callKeyOf(event);
+        if (startedCalls.has(callKey)) break;
+        ownStarted();
+        startedCalls.add(callKey);
         const finished = finishedByCall.get(callKey);
+        let pendingIndex = -1;
+        for (let index = 0; index < tail.length; index += 1) {
+          const item = tail[index];
+          if (item.kind === "tool" && item.callKey === callKey && item.pending) {
+            pendingIndex = index;
+            break;
+          }
+        }
         ownTail();
+        let key = `tool-${callKey}`;
+        if (pendingIndex >= 0) {
+          const pendingItem = tail[pendingIndex];
+          key = pendingItem.key;
+          // 移到最后再放入正式卡：最终顺序与 tool.started 的到达顺序一致，
+          // 同时沿用 pending 卡的 key，React 会复用同一张卡。
+          tail.splice(pendingIndex, 1);
+        }
         tail.push({
-          key: `tool-${event.seq}`,
+          key,
           kind: "tool",
           name: event.name ?? "工具",
           args: event.args,
@@ -308,5 +409,6 @@ export function advanceTimeline(
     tail,
     finishedByCall,
     terminalRuns,
+    startedCalls,
   };
 }

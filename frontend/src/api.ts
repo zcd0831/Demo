@@ -124,7 +124,7 @@ export type TimelineEvent = {
   content?: string;
   /** assistant.delta：旁白文本增量；reasoning.delta：思考内容增量。 */
   text?: string;
-  /** tool.started / tool.finished：工具调用标识与名称。 */
+  /** tool.started / tool.finished / tool.progress：工具调用标识与名称。 */
   callId?: string;
   name?: string;
   args?: unknown;
@@ -132,6 +132,9 @@ export type TimelineEvent = {
   result?: string;
   error?: string;
   durationMs?: number;
+  /** tool.progress：已累积的参数大小（字符数）与该调用已耗时（毫秒）。 */
+  argsChars?: number;
+  elapsedMs?: number;
   /** file.changed：变更路径与摘要。 */
   path?: string;
   summary?: string;

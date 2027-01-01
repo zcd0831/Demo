@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import secrets
 import threading
 import time
@@ -66,6 +67,11 @@ TERMINAL_EVENT_TYPES = frozenset({"run.finished", "run.failed", "run.cancelled"}
 # 进程重启时给中断 run 补的失败说明。
 INTERRUPTED_RUN_ERROR = "服务重启导致本轮运行中断，本轮已标记为失败；可以继续发送消息。"
 
+# 同一工具调用的参数进度事件最多每 500ms 发一条；首个分片立即发。
+TOOL_PROGRESS_INTERVAL_SECONDS = 0.5
+# 从尚未完整的参数 JSON 里尽力解析 path 字段；只取完整闭合的字符串。
+TOOL_PROGRESS_PATH_PATTERN = re.compile(r'"path"\s*:\s*"((?:[^"\\]|\\.)*)"')
+
 # 工具工厂可注入：生产使用 build_tools，测试可包一层慢工具验证取消时机。
 ToolsFactory = Callable[[Path], tuple[list, ToolState]]
 
@@ -81,6 +87,28 @@ class _ActiveRun:
 
 class RunConflict(RuntimeError):
     """同一个游戏同时只允许一个运行中的 run。"""
+
+
+@dataclass(slots=True)
+class _ToolCallProgress:
+    """一个工具调用已累积的参数与节流状态；只用于展示，不参与执行。"""
+
+    name: str
+    args: str
+    first_at: float
+    last_emitted_at: float
+
+
+def _tool_progress_path(args: str) -> str | None:
+    """从部分/完整参数文本里尽力解析 path；解析不到时返回 None。"""
+    match = TOOL_PROGRESS_PATH_PATTERN.search(args)
+    if match is None:
+        return None
+    try:
+        value = json.loads(f'"{match.group(1)}"')
+    except ValueError:
+        return None
+    return value if isinstance(value, str) and value else None
 
 
 def load_messages(game_dir: Path) -> list:
@@ -533,6 +561,72 @@ class RunManager:
     ) -> str:
         started_calls: dict[str, tuple[str, dict[str, Any], float]] = {}
         started_call_ids: set[str] = set()
+        progress_calls: dict[str, _ToolCallProgress] = {}
+        # 当前模型消息里的 tool_call_chunks 只在首个分片带 id，后续分片按 index 归属。
+        chunk_call_ids: dict[int, str] = {}
+
+        def emit_tool_progress(call_id: str, progress: _ToolCallProgress) -> None:
+            now = time.perf_counter()
+            payload: dict[str, Any] = {
+                "type": "tool.progress",
+                "runId": run_id,
+                "callId": call_id,
+                "name": progress.name,
+                "argsChars": len(progress.args),
+                "elapsedMs": max(0, int((now - progress.first_at) * 1000)),
+            }
+            path = _tool_progress_path(progress.args)
+            if path:
+                payload["path"] = path
+            self._events.append(game_id, payload)
+            progress.last_emitted_at = now
+
+        def record_tool_call_chunks(chunks: Any) -> None:
+            if not chunks:
+                return
+            for raw in chunks:
+                if not isinstance(raw, dict):
+                    continue
+                index = raw.get("index")
+                call_id = raw.get("id")
+                name = raw.get("name")
+                if not isinstance(call_id, str) or not call_id:
+                    if isinstance(index, int):
+                        call_id = chunk_call_ids.get(index)
+                if not isinstance(call_id, str) or not call_id:
+                    continue
+                if isinstance(index, int):
+                    chunk_call_ids[index] = call_id
+                raw_args = raw.get("args")
+                if isinstance(raw_args, str):
+                    fragment = raw_args
+                elif raw_args is None:
+                    fragment = ""
+                else:
+                    fragment = json.dumps(
+                        raw_args, ensure_ascii=False, separators=(",", ":")
+                    )
+                now = time.perf_counter()
+                progress = progress_calls.get(call_id)
+                if progress is None:
+                    progress = _ToolCallProgress(
+                        name=name if isinstance(name, str) else "",
+                        args=fragment,
+                        first_at=now,
+                        last_emitted_at=now,
+                    )
+                    progress_calls[call_id] = progress
+                    # 首个分片立即发一条，让时间线在参数生成开始时就有反馈。
+                    emit_tool_progress(call_id, progress)
+                    continue
+                if isinstance(name, str) and name and not progress.name:
+                    progress.name = name
+                if not fragment:
+                    # 参数没有增长：不发事件，也不发心跳。
+                    continue
+                progress.args += fragment
+                if now - progress.last_emitted_at >= TOOL_PROGRESS_INTERVAL_SECONDS:
+                    emit_tool_progress(call_id, progress)
         # 模型已经发出 tool_calls、工具步骤尚未整体完成时为 True。
         in_tool_step = False
         # 已收到某个步骤的 updates，在等对应的 values 把完整状态写回；
@@ -623,6 +717,10 @@ class RunManager:
                         self._events.append(
                             game_id,
                             {"type": "assistant.delta", "runId": run_id, "text": text},
+                        )
+                    if isinstance(message, AIMessageChunk):
+                        record_tool_call_chunks(
+                            getattr(message, "tool_call_chunks", None)
                         )
                     continue
 
@@ -731,6 +829,9 @@ class RunManager:
                             if finish_requested or cancel_waiter.is_set():
                                 stopping_after_tool_step = True
                         elif node == "model":
+                            # 这条模型消息的流式分片已经结束，下一条消息的
+                            # tool_call_chunks 会重新从 index 0 开始编号。
+                            chunk_call_ids.clear()
                             awaiting_step_values = True
                     continue
 
