@@ -195,6 +195,80 @@ describe("工具调用进度", () => {
     expect(within(timeline()).getAllByText("写入文件")).toHaveLength(1);
   });
 
+  it("名称补全前 pending 卡降级显示“工具”，同一 callId 补全后原地显示真实名称", async () => {
+    const { container } = await openWorkbench(
+      gameWith([
+        { seq: 1, type: "run.started", runId: "run-1", content: "写一个游戏" },
+      ]),
+    );
+    const stream = streamFor("game-1");
+    stream.push({
+      seq: 2,
+      type: "tool.progress",
+      runId: "run-1",
+      callId: "call-1",
+      name: "",
+      argsChars: 10,
+      elapsedMs: 100,
+    });
+    await screen.findByText(/已生成 10 字符/);
+    const unnamedCard = pendingCards(container)[0];
+    expect(unnamedCard).toBeDefined();
+    expect(unnamedCard.textContent).toContain("工具");
+    expect(toolCards(container)).toHaveLength(1);
+
+    // 只补名称、参数大小不变：同一张卡原地更新，不新增卡片。
+    stream.push({
+      seq: 3,
+      type: "tool.progress",
+      runId: "run-1",
+      callId: "call-1",
+      name: "write_file",
+      argsChars: 10,
+      elapsedMs: 100,
+    });
+    await waitFor(() => {
+      expect(
+        within(pendingCards(container)[0]).getByText("写入文件"),
+      ).toBeInTheDocument();
+    });
+    const namedCard = pendingCards(container)[0];
+    expect(within(namedCard).getByText("write_file")).toBeInTheDocument();
+    expect(within(namedCard).queryByText("工具")).not.toBeInTheDocument();
+    expect(within(namedCard).getByText(/已生成 10 字符/)).toBeInTheDocument();
+    expect(within(namedCard).getByText("正在生成参数…")).toBeInTheDocument();
+    expect(pendingCards(container)).toHaveLength(1);
+    expect(toolCards(container)).toHaveLength(1);
+
+    stream.push({
+      seq: 4,
+      type: "tool.started",
+      runId: "run-1",
+      callId: "call-1",
+      name: "write_file",
+      args: { path: "index.html", content: "<!doctype html><html></html>" },
+    });
+    await waitFor(() => {
+      expect(screen.getByText("执行中…")).toBeInTheDocument();
+    });
+    expect(pendingCards(container)).toHaveLength(0);
+    expect(toolCards(container)).toHaveLength(1);
+    expect(within(timeline()).getAllByText("写入文件")).toHaveLength(1);
+  });
+
+  it("旧进度事件缺少名称字段时 pending 卡仍降级显示“工具”", async () => {
+    const { container } = await openWorkbench(
+      gameWith([
+        { seq: 1, type: "run.started", runId: "run-1", content: "旧游戏" },
+        { seq: 2, type: "tool.progress", runId: "run-1", callId: "call-old" },
+      ]),
+    );
+    await screen.findByText("正在生成参数…");
+    const cards = pendingCards(container);
+    expect(cards).toHaveLength(1);
+    expect(cards[0].textContent).toContain("工具");
+  });
+
   it("同一条模型消息里的多个并行调用各自显示 pending 卡", async () => {
     const { container } = await openWorkbench(
       gameWith([
