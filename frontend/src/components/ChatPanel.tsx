@@ -14,6 +14,8 @@ import {
   type TimelineItem,
   type TimelineState,
 } from "../timeline";
+import { deriveWaitingItem } from "../waiting";
+import { WaitingCard } from "./WaitingCard";
 
 type Props = {
   game: Game | null;
@@ -237,6 +239,12 @@ const TimelineRow = memo(function TimelineRow({
           </div>
         </li>
       );
+    case "waiting":
+      return (
+        <li className="timeline-item">
+          <WaitingCard item={item} />
+        </li>
+      );
   }
 });
 
@@ -279,6 +287,12 @@ export function ChatPanel({
   const itemElements = useMemo(
     () => [...settledElements, ...tailElements],
     [settledElements, tailElements],
+  );
+  // 首字前占位不是事件，只从事件与运行状态推导；item 引用在等待期间保持
+  // 稳定，按秒计时只发生在 WaitingCard 内部，不重渲染整条时间线。
+  const waitingItem = useMemo(
+    () => deriveWaitingItem(events, running),
+    [events, running],
   );
   const itemCount = timeline.settled.length + timeline.tail.length;
 
@@ -390,6 +404,9 @@ export function ChatPanel({
         ) : (
           <ol className="timeline" aria-label="工作过程时间线">
             {itemElements}
+            {waitingItem ? (
+              <TimelineRow key={waitingItem.key} item={waitingItem} />
+            ) : null}
           </ol>
         )}
       </div>

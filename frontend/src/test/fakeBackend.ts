@@ -165,7 +165,13 @@ export function createFakeBackend(options: FakeBackendOptions = {}): FakeBackend
           const lastSeq = events.length > 0 ? events[events.length - 1].seq : 0;
           state.events[gameId] = [
             ...events,
-            { seq: lastSeq + 1, type: "run.started", runId, content },
+            {
+              seq: lastSeq + 1,
+              type: "run.started",
+              runId,
+              content,
+              startedAt: Date.now(),
+            },
           ];
           return jsonResponse({ runId });
         }

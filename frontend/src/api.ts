@@ -122,6 +122,8 @@ export type TimelineEvent = {
   runId?: string;
   /** run.started：本轮用户消息。 */
   content?: string;
+  /** run.started：本轮开始时间（epoch 毫秒）；旧事件可能没有。 */
+  startedAt?: number;
   /** assistant.delta：旁白文本增量；reasoning.delta：思考内容增量。 */
   text?: string;
   /** tool.started / tool.finished / tool.progress：工具调用标识与名称。 */

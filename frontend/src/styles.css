@@ -1736,3 +1736,30 @@ button:disabled {
     transition: none !important;
   }
 }
+
+.waiting-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border: 1px dashed var(--ga-line);
+  border-radius: 12px;
+  background: var(--ga-card-muted);
+  color: var(--ga-muted);
+  font-size: 12px;
+}
+
+.waiting-badge {
+  flex: 0 0 auto;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--ga-accent-soft);
+  color: var(--ga-accent-strong);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.waiting-text {
+  line-height: 1.6;
+}

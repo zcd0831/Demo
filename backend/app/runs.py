@@ -355,7 +355,13 @@ class RunManager:
             _write_messages(game_dir, messages)
             self._events.append(
                 game_id,
-                {"type": "run.started", "runId": run_id, "content": content},
+                {
+                    "type": "run.started",
+                    "runId": run_id,
+                    "content": content,
+                    # 首字前占位按开始时间在线计时，也用于刷新/重连后的回放。
+                    "startedAt": int(time.time() * 1000),
+                },
             )
             self._active[game_id] = _ActiveRun(run_id=run_id, game_id=game_id)
             thread = threading.Thread(
