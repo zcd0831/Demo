@@ -149,6 +149,27 @@ def test_events_are_ordered_with_increasing_seq_and_appended_to_disk(
     assert events[-1]["summary"]
 
 
+def test_run_started_event_records_started_at_epoch_millis(
+    client: TestClient, password: str, tmp_path: Path
+) -> None:
+    login(client, password)
+    game_id = create_game(client)
+
+    before = int(time.time() * 1000)
+    send_message(client, game_id, DEFAULT_MESSAGE)
+    wait_until_idle(client, game_id)
+    after = int(time.time() * 1000)
+
+    events = read_events(tmp_path, game_id)
+    assert events[0]["type"] == "run.started"
+    started_at = events[0].get("startedAt")
+    # 首字前占位用开始时间计算已等待秒数，必须是可回放的 epoch 毫秒。
+    assert isinstance(started_at, int)
+    assert before <= started_at <= after
+    # 既有字段保持原样。
+    assert events[0]["content"] == DEFAULT_MESSAGE
+
+
 class RecordingModel(ScriptedChatModel):
     """记录每次模型调用收到的完整消息列表，用于验证下一轮带上了历史。"""
 
